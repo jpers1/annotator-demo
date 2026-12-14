@@ -7,6 +7,7 @@ import {
   renameNode,
   updateShapeGeometry,
 } from '../../src/domain/commands';
+import { BoundedHistory } from '../../src/domain/history';
 import type { AnnotationDocument } from '../../src/domain/types';
 import { isCanonicalUuid, validateDocument } from '../../src/domain/validate';
 import {
@@ -331,6 +332,91 @@ describe('deleteNode', () => {
     const result = deleteNode(doc, '66666666-6666-4666-8666-666666666666');
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toContain('unknown_node');
+  });
+});
+
+describe('geometry ownership at the command boundary', () => {
+  it('createShape copies rectangle geometry; later caller mutation cannot leak in', () => {
+    const doc = emptyDocument();
+    const callerGeo = { x: 10, y: 20, width: 100, height: 50 };
+    const result = createShape(doc, { kind: 'rectangle', geometry: callerGeo, name: 'Owned' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const stored = result.document.nodes[0];
+    if (stored === undefined || stored.kind !== 'rectangle') throw new Error('node missing');
+    expect(stored.geometry).not.toBe(callerGeo);
+    // Mutate the caller's original after the fact.
+    callerGeo.x = 999;
+    callerGeo.width = 1;
+    expect(stored.geometry).toEqual({ x: 10, y: 20, width: 100, height: 50 });
+  });
+
+  it('createShape copies polygon points (array and point objects)', () => {
+    const doc = emptyDocument();
+    const callerPoints = [
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+      { x: 0, y: 10 },
+    ];
+    const result = createShape(doc, { kind: 'polygon', geometry: { points: callerPoints }, name: 'Tri' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const stored = result.document.nodes[0];
+    if (stored === undefined || stored.kind !== 'polygon') throw new Error('node missing');
+    expect(stored.geometry.points).not.toBe(callerPoints);
+    expect(stored.geometry.points[0]).not.toBe(callerPoints[0]!);
+    // Mutate the caller's point objects and array after the fact.
+    callerPoints[0]!.x = 500;
+    callerPoints.push({ x: 1, y: 1 });
+    expect(stored.geometry.points).toHaveLength(3);
+    expect(stored.geometry.points).toEqual([
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+      { x: 0, y: 10 },
+    ]);
+  });
+
+  it('updateShapeGeometry copies replacement geometry; later caller mutation cannot leak in', () => {
+    const doc = loadFixture();
+    const callerGeo = { x: 50, y: 50, width: 10, height: 10 };
+    const result = updateShapeGeometry(doc, RECT_ID, callerGeo);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const stored = result.document.nodes.find((n) => n.id === RECT_ID);
+    if (stored === undefined || stored.kind !== 'rectangle') throw new Error('rect missing');
+    expect(stored.geometry).not.toBe(callerGeo);
+    callerGeo.x = -999;
+    callerGeo.height = 5;
+    expect(stored.geometry).toEqual({ x: 50, y: 50, width: 10, height: 10 });
+  });
+
+  it('caller mutation after commit cannot alter history snapshots', () => {
+    const doc0 = emptyDocument();
+    const history = new BoundedHistory<AnnotationDocument>(doc0);
+    const callerGeo = { x: 10, y: 20, width: 100, height: 50 };
+    const result = createShape(doc0, { kind: 'rectangle', geometry: callerGeo, name: 'Hist' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(history.commit(result.document)).toBe(true);
+    // Walk back and forth, then mutate the caller's geometry.
+    history.undo();
+    history.redo();
+    callerGeo.x = 4242;
+    const present = history.getPresent();
+    const presentNode = present.nodes[0];
+    if (presentNode === undefined || presentNode.kind !== 'rectangle') throw new Error('node missing');
+    expect(presentNode.geometry).toEqual({ x: 10, y: 20, width: 100, height: 50 });
+    history.undo();
+    expect(history.getPresent().nodes).toHaveLength(0); // initial snapshot intact
+  });
+
+  it('preserves same-reference no-op behavior (unchanged geometry)', () => {
+    const doc = loadFixture();
+    const rect = bodyRect(doc);
+    const identical = { ...rect.geometry };
+    const result = updateShapeGeometry(doc, RECT_ID, identical);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.document).toBe(doc);
   });
 });
 

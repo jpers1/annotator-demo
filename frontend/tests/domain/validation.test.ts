@@ -166,12 +166,21 @@ describe('id and name constraints', () => {
     );
   });
 
-  it.each(['', '   ', '\t\n'])('rejects blank name %p', (name) => {
+  it('rejects an empty stored name', () => {
+    expectInvalid(
+      (d) => {
+        bodyRect(d).name = '';
+      },
+      'name must be nonempty',
+    );
+  });
+
+  it.each(['   ', '\t\n'])('rejects all-whitespace stored name %p', (name) => {
     expectInvalid(
       (d) => {
         bodyRect(d).name = name;
       },
-      'name must be nonempty',
+      'must be trimmed',
     );
   });
 
@@ -190,10 +199,41 @@ describe('id and name constraints', () => {
     expect(validateDocument(doc).valid).toBe(true);
   });
 
-  it('counts Unicode code points (100 non-BMP characters are legal)', () => {
+  // U+1D11E MUSICAL SYMBOL STAFF is a supplementary (non-BMP) character:
+  // one code point but two UTF-16 units. 100 of them must be legal.
+  const SUPPLEMENTARY = '\u{1D11E}';
+
+  it('accepts a name of exactly 100 supplementary Unicode characters', () => {
     const doc = loadFixture();
-    bodyRect(doc).name = 'é'.repeat(100); // 100 code points
+    bodyRect(doc).name = SUPPLEMENTARY.repeat(100);
     expect(validateDocument(doc).valid).toBe(true);
+  });
+
+  it('rejects a name of 101 supplementary Unicode characters', () => {
+    expectInvalid(
+      (d) => {
+        bodyRect(d).name = SUPPLEMENTARY.repeat(101);
+      },
+      'exceeds 100',
+    );
+  });
+
+  it('rejects stored names that are not trimmed', () => {
+    expectInvalid(
+      (d) => {
+        bodyRect(d).name = ' Body ';
+      },
+      'must be trimmed',
+    );
+  });
+
+  it('rejects stored names with trailing whitespace only after content', () => {
+    expectInvalid(
+      (d) => {
+        bodyRect(d).name = 'Body\t';
+      },
+      'must be trimmed',
+    );
   });
 });
 

@@ -49,6 +49,21 @@ function boundsOf(doc: AnnotationDocument): { width: number; height: number } {
   return { width: doc.imageWidth, height: doc.imageHeight };
 }
 
+/**
+ * Deep-copy shape geometry at the command boundary so commands never retain
+ * mutable caller-owned references (objects or polygon point arrays).
+ */
+function cloneGeometry(geometry: ShapeGeometry): ShapeGeometry {
+  if ('points' in geometry) {
+    const points = geometry.points;
+    return { points: points.map((point) => ({ x: point.x, y: point.y })) };
+  }
+  if ('cx' in geometry && 'cy' in geometry) {
+    return { cx: geometry.cx, cy: geometry.cy, radius: geometry.radius };
+  }
+  return { x: geometry.x, y: geometry.y, width: geometry.width, height: geometry.height };
+}
+
 function fail(error: string): CommandResult {
   return { ok: false, error };
 }
@@ -105,6 +120,9 @@ export function createShape(
     return fail(`duplicate_id: ${id} already exists`);
   }
 
+  // Own the geometry: never retain the caller's mutable object/arrays.
+  const geometry = cloneGeometry(params.geometry);
+
   let node: Node;
   switch (params.kind) {
     case 'rectangle':
@@ -114,7 +132,7 @@ export function createShape(
         parentId: null,
         name: trimmedName,
         visible: true,
-        geometry: params.geometry as RectangleGeometry,
+        geometry: geometry as RectangleGeometry,
       };
       break;
     case 'circle':
@@ -124,7 +142,7 @@ export function createShape(
         parentId: null,
         name: trimmedName,
         visible: true,
-        geometry: params.geometry as CircleGeometry,
+        geometry: geometry as CircleGeometry,
       };
       break;
     case 'polygon':
@@ -134,7 +152,7 @@ export function createShape(
         parentId: null,
         name: trimmedName,
         visible: true,
-        geometry: params.geometry as PolygonGeometry,
+        geometry: geometry as PolygonGeometry,
       };
       break;
   }
@@ -191,7 +209,7 @@ export function updateShapeGeometry(
   if (geometryEquals(geometry, node.geometry)) return ok(doc); // no-op
 
   const nodes = doc.nodes.map((n) =>
-    n.id === nodeId ? ({ ...n, geometry: geometry as RectangleGeometry } as Node) : n,
+    n.id === nodeId ? ({ ...n, geometry: cloneGeometry(geometry) as RectangleGeometry } as Node) : n,
   );
   return ok({ ...doc, nodes });
 }

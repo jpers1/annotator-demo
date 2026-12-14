@@ -50,20 +50,20 @@ export function codePointLength(value: string): number {
 }
 
 /**
- * Name rule: trimmed nonempty, at most 100 Unicode code points. The trimmed
- * form is also bounded by 100 UTF-16 units so the structural schema's
- * `maxLength: 100` holds simultaneously (both documents are normative).
+ * Name rule: stored names must already be trimmed (no leading/trailing
+ * whitespace), nonempty, and at most 100 Unicode code points. JSON Schema
+ * draft 2020-12 `maxLength` counts Unicode code points (not UTF-16 units),
+ * so the code-point bound is the only length bound.
+ *
+ * Command input is trimmed by the commands themselves before storage; this
+ * function is the contract for *stored* document names.
  */
 export function nameError(name: unknown): string | null {
   if (typeof name !== 'string') return 'name must be a string';
-  const trimmed = name.trim();
-  if (trimmed.length === 0) return 'name must be nonempty after trimming';
-  const codePoints = codePointLength(trimmed);
-  if (codePoints > MAX_NAME_CODE_POINTS) {
+  if (name !== name.trim()) return 'name must be trimmed (no leading/trailing whitespace)';
+  if (name.length === 0) return 'name must be nonempty after trimming';
+  if (codePointLength(name) > MAX_NAME_CODE_POINTS) {
     return `name exceeds ${MAX_NAME_CODE_POINTS} code points`;
-  }
-  if (trimmed.length > MAX_NAME_CODE_POINTS) {
-    return `name exceeds ${MAX_NAME_CODE_POINTS} UTF-16 units`;
   }
   return null;
 }
