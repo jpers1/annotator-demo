@@ -1,6 +1,9 @@
-# WO-01 CI: clean installs + real checks for both stacks.
+# WO-01 CI: clean installs + real checks for both stacks. WO-02 adds the
+# Playwright Chromium e2e step (locked browser install, loopback dev server)
+# to the frontend job after the production build.
 #
-#   frontend: npm ci, lint, typecheck, unit tests, production build (Node 22.x)
+#   frontend: npm ci, lint, typecheck, unit tests, production build,
+#             Playwright Chromium e2e (Node 22.x, loopback 127.0.0.1)
 #   backend:  locked pip install, ruff, pytest (CPython 3.12)
 #
 # Actions are pinned by tag AND commit SHA. Permissions are minimal
@@ -48,6 +51,12 @@ jobs:
 
       - name: Production build
         run: npm run build
+
+      - name: Install locked Chromium (with system deps)
+        run: npx playwright install --with-deps chromium
+
+      - name: E2E tests (Playwright Chromium)
+        run: npm run test:e2e
 
   backend:
     name: backend (lint / test)

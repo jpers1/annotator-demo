@@ -17,7 +17,11 @@
  *      rectangle (rectangle creation suppressed while panning);
  *   3. releasing Space (keyup) clears the temporary Pan: a subsequent
  *      left-button drag with the Rectangle tool active commits exactly one
- *      rectangle — the Rectangle tool works again after Space is released.
+ *      rectangle — the Rectangle tool works again after Space is released;
+ *   4. browser resize with a nonempty document: the stage is refitted to
+ *      the new wrapper size (independent fitToView scale/offsets over the
+ *      actual new stage size) and the read-only document output stays
+ *      byte-identical — a viewport change never mutates the document.
  *
  * Fit and wheel zoom are unaffected by panning: the viewport offsets are
  * asserted against the test's own arithmetic on the observed state, so the
@@ -203,4 +207,75 @@ test('Pan tool and held-Space Pan shift only the view offset; Space release rest
   // the document carries only the new rectangle.
   expect(await readViewport(page)).toMatchObject({ zoomPct: 100 });
   expect(Math.abs((await readViewport(page)).offsetX - (fitOffsetX + d3.x))).toBeLessThanOrEqual(PAN_TOL);
+
+  // ---- 4. Browser resize refits the nonempty document without touching it ----
+  // The document now has exactly one committed rectangle. Save its observed
+  // text, resize the browser, wait for the actual fitted stage size, then
+  // check the native document is byte-identical (viewport state is
+  // transient; the model is the only source of committed state).
+  const modelCommitted = await readModelText(page);
+  expect(JSON.parse(modelCommitted), 'a rectangle is committed before the resize').toMatchObject({
+    nodes: [{ kind: 'rectangle' }],
+  });
+
+  const RESIZED = { width: 1400, height: 760 };
+  await page.setViewportSize(RESIZED);
+
+  // `setViewportSize` resolves before the app's ResizeObserver delivery and
+  // React commit, so the Stage must not be sampled immediately. Wait until
+  // the wrapper client dimensions settle at the resized values AND the
+  // actual Konva Stage (observed through its canvas backing store:
+  // bufferWidth/Height = CSS size * pixelRatio, pixelRatio = 1 here)
+  // tracks the wrapper content box.
+  const RESIZE_TOL = 1; // CSS px
+  const expectedWrapW = Math.min(RESIZED.width, 1280) - 2; // 1px border each side
+  const expectedWrapH = Math.max(RESIZED.height * 0.7, 240) - 2; // 70vh, min 240px
+
+  await expect
+    .poll(
+      async () => {
+        const { clientW, clientH, stageW, stageH } = await page
+          .locator('div.fixture-canvas')
+          .evaluate((el) => {
+            const canvas = el.querySelector('canvas');
+            if (!(canvas instanceof HTMLCanvasElement)) {
+              throw new Error('stage canvas not found');
+            }
+            const pr = window.devicePixelRatio || 1;
+            return {
+              clientW: el.clientWidth,
+              clientH: el.clientHeight,
+              stageW: canvas.width / pr,
+              stageH: canvas.height / pr,
+            };
+          });
+        return (
+          Math.abs(clientW - expectedWrapW) <= RESIZE_TOL &&
+          Math.abs(clientH - expectedWrapH) <= RESIZE_TOL &&
+          Math.abs(stageW - clientW) <= RESIZE_TOL &&
+          Math.abs(stageH - clientH) <= RESIZE_TOL
+        );
+      },
+      { timeout: 5_000, message: 'stage follows the resized wrapper' },
+    )
+    .toBe(true);
+
+  const box1 = await readStageBox(page);
+  const fit1Scale = Math.min(box1.w / IMAGE_WIDTH, box1.h / IMAGE_HEIGHT);
+  const fit1OffsetX = (box1.w - IMAGE_WIDTH * fit1Scale) / 2;
+  const fit1OffsetY = (box1.h - IMAGE_HEIGHT * fit1Scale) / 2;
+  const vResize = await waitForViewport(
+    page,
+    (v) =>
+      v.zoomPct === 100 &&
+      Math.abs(v.scale - fit1Scale) < 1e-6 &&
+      Math.abs(v.offsetX - fit1OffsetX) < 1e-6 &&
+      Math.abs(v.offsetY - fit1OffsetY) < 1e-6,
+    'browser resize refits the stage to the new wrapper size',
+  );
+  expect(vResize.scale).toBeCloseTo(fit1Scale, 6);
+  expect(vResize.offsetX).toBeCloseTo(fit1OffsetX, 6);
+  expect(vResize.offsetY).toBeCloseTo(fit1OffsetY, 6);
+  expect(vResize.scale, 'the refit must actually change the fitted scale').not.toBeCloseTo(v0.scale, 6);
+  expect(await readModelText(page), 'document stays byte-identical across the resize').toBe(modelCommitted);
 });
