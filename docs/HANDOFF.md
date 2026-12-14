@@ -262,3 +262,50 @@ After human approval and preflight, issue `work-orders/01-foundation.md` against
 - Approved deviations and risks:
 - Next recommended work order and prerequisites:
 - Explicitly not next:
+
+## WO-02 update — slice C2 Pan tool + held-Space temporary Pan (executor, 2026-12-14)
+
+- Verified base SHA/date: `18bdfdf` (WO-02 C1, 2026-12-14) on
+  `feature/02-canvas-editor`; tree clean before this slice.
+- PR: same shared WO-02 draft PR #3 (`feature/02-canvas-editor` -> `main`),
+  draft, not merged. CI runs on push; status recorded in the PR run logs.
+- Acceptance IDs implemented and evidenced: pan portion of the WO-02 canvas
+  acceptance and the browser pan half of P0-02 (stored geometry compared
+  before/after pan). Scope evidence: (1) `FixtureCanvas.tsx` adds a `pan`
+  tool to the `Tool` union, a `PanState` (stage-local start + running delta),
+  a `spacePan` boolean, and a `Pan` toolbar button
+  (`data-testid="tool-pan"`). Held Space (window keydown/keyup + blur
+  listeners, `preventDefault` on keydown) arms a temporary Pan from any tool;
+  a left-button pointer down starts a pan gesture when the Pan tool or held
+  Space is active (suppressing Rectangle draft creation). Pointer positions
+  are computed from the native `MouseEvent`'s `clientX/clientY` relative to
+  the stage canvas's `getBoundingClientRect()` (exact, no Konva animation
+  frame lag — the previous `stage.getPointerPosition()` lagged by one frame,
+  compounding the offset delta). The running pan translates ONLY the view
+  offset by the incremental stage-local pointer delta via a functional
+  `setView` (the scale is untouched — the view is a pure translation); the
+  `appliedPanDeltaRef` ensures each pointer move applies only the incremental
+  change, not the cumulative delta from the gesture start. The view stays
+  out of the `BoundedHistory` model line (invariant 4). (2) One short
+  Playwright Chromium case (`frontend/e2e/pan.spec.ts`): two independent
+  Pan-tool drags with known stage-local deltas (+120,-40) and (-70,+90)
+  each shift only the view offset by the same delta (scale unchanged at
+  100%, document byte-identical); Fit restores the fitted view; a held-Space
+  drag with the Rectangle tool active pans (independent offset delta, no
+  rectangle created); after releasing Space (keyup) a Rectangle drag commits
+  exactly one rectangle (Rectangle tool works again). All observed through
+  the read-only dev viewport + model outputs; no new unit tests (no new pure
+  domain logic).
+- Missing/failed/skipped/blocked evidence: select tool + topmost hit/drag,
+  circle and polygon drawing, selection, shape editing, keyboard shortcuts —
+  NOT IMPLEMENTED (later WO-02 slices). No backend or CI changes in this
+  slice.
+- Approved deviations and risks: none. No new npm dependencies. The
+  `stagePointerPosition` helper (Konva `getPointerPosition`) was replaced by
+  `eventPointerPosition` (native MouseEvent) for all gesture handlers to fix
+  a one-frame pointer lag that compounded pan offset deltas; the Rectangle
+  draw path now also uses the exact native-event position.
+- Next: WO-02 slices — Select tool + topmost hit/drag, Circle and Polygon
+  tools, selection highlight.
+- Explicitly not next: grouping/visibility (WO-03), persistence (WO-04),
+  deployment (WO-05/06).

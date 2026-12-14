@@ -1,5 +1,5 @@
 /**
- * WO-02 slices A1/B1/B2/C1 — fitted fixture canvas (dev + `?fixture=1` only).
+ * WO-02 slices A1/B1/B2/C1/C2 — fitted fixture canvas (dev + `?fixture=1` only).
  *
  * Renders the synthetic 640×480 local image (see `fixtureImage.ts`) as the
  * background of a Konva stage, fitted to the available workspace area with the
@@ -51,7 +51,20 @@
  * the status line is the current scale as a percentage of the fit scale
  * (100% = fitted view). The view transform is transient viewport state only:
  * it never enters the `BoundedHistory` model line, so zoom and Fit leave the
- * document byte-identical. Panning remains out of scope for this slice.
+ * document byte-identical.
+ *
+ * Slice C2 adds panning, two ways, both moving ONLY the view offset by the
+ * stage-local pointer delta (the scale is untouched, so the image point
+ * under the cursor stays under the cursor — the view is a pure
+ * translation): a persistent Pan toolbar tool (left-button drag pans), and
+ * a temporary Pan while Space is held (from any tool — in particular it
+ * suppresses a Rectangle drag started while Space is down). Space keyup and
+ * window blur both clear the temporary Pan (a missed keyup after focus loss
+ * must not stick); the Space keydown handler calls `preventDefault` so
+ * holding Space cannot scroll the page mid-gesture. Panning is viewport
+ * state only: it never enters the model history and leaves the document
+ * byte-identical (invariants 2 and 4). Wheel zoom and Fit keep working
+ * while Pan is active.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -91,10 +104,21 @@ const WHEEL_ZOOM_STEP = 1.125;
 const MIN_ZOOM_FACTOR = 0.25;
 const MAX_ZOOM_FACTOR = 8;
 
+/** Active tool: the persistent toolbar selection. The pan tool makes every
+ *  left-button drag a pan gesture; select is passive (WO-02 later slices). */
+type Tool = 'select' | 'rectangle' | 'pan';
+
 /** Transient draft state while a left-button drag is in progress. */
 interface DraftState {
   start: Vec2;
   current: Vec2;
+}
+
+/** In-progress left-button pan gesture: the stage-local pointer position at
+ *  pointer-down plus the running stage-local offset delta from it. */
+interface PanState {
+  start: Vec2;
+  delta: Vec2;
 }
 
 /**
@@ -180,11 +204,18 @@ function nextRectangleName(document: AnnotationDocument): string {
   return count === 0 ? 'Rectangle' : `Rectangle ${count + 1}`;
 }
 
-/** Read the current pointer position in stage-local CSS pixels. */
-function stagePointerPosition(stage: Konva.Stage): Vec2 {
-  const pointer = stage.getPointerPosition();
-  if (pointer === undefined || pointer === null) return { x: 0, y: 0 };
-  return { x: pointer.x, y: pointer.y };
+/**
+ * Stage-local (CSS px) pointer position computed directly from a native
+ * MouseEvent's clientX/clientY. Unlike `stage.getPointerPosition()` (which
+ * lags the actual pointer by one Konva animation frame), the native event
+ * carries the exact pointer position at the moment of the event, so a pan
+ * gesture's offset delta tracks the real pointer without compounding
+ * errors. `stageEl` is the stage's backing `<canvas>` element (its
+ * boundingRect gives the stage-local origin in the viewport).
+ */
+function eventPointerPosition(evt: MouseEvent, stageEl: HTMLCanvasElement): Vec2 {
+  const rect = stageEl.getBoundingClientRect();
+  return { x: evt.clientX - rect.left, y: evt.clientY - rect.top };
 }
 
 /** One rectangle in native image coordinates (child of the fitted group). */
@@ -220,8 +251,12 @@ function FixtureCanvasView() {
   const history = useFixtureHistory(createFixtureDocument());
   const document = history.present;
 
-  const [tool, setTool] = useState<'select' | 'rectangle'>('select');
+  const [tool, setTool] = useState<Tool>('select');
   const [draft, setDraft] = useState<DraftState | null>(null);
+  // Temporary Pan while Space is held (cleared on keyup and on window blur).
+  const [spacePan, setSpacePan] = useState(false);
+  // The running pan gesture (active while the Pan tool or held Space pans).
+  const [pan, setPan] = useState<PanState | null>(null);
 
   // Gesture handlers run outside React's render cycle; keep the latest
   // values reachable without rebinding the Stage on every render.
@@ -230,6 +265,8 @@ function FixtureCanvasView() {
   const draftRef = useRef(draft);
   const historyRef = useRef(history);
   const fitScaleRef = useRef(fitScale);
+  const spacePanRef = useRef(spacePan);
+  const panRef = useRef(pan);
   useEffect(() => {
     toolRef.current = tool;
   }, [tool]);
@@ -245,8 +282,53 @@ function FixtureCanvasView() {
   useEffect(() => {
     fitScaleRef.current = fitScale;
   }, [fitScale]);
+  useEffect(() => {
+    spacePanRef.current = spacePan;
+  }, [spacePan]);
+  useEffect(() => {
+    panRef.current = pan;
+  }, [pan]);
 
   const stageRef = useRef<Konva.Stage | null>(null);
+  // Ref to the stage's backing <canvas> element, used to compute
+  // stage-local pointer positions from native mouse events (exact, no
+  // Konva animation-frame lag).
+  const stageElRef = useRef<HTMLCanvasElement | null>(null);
+
+  // Keep stageElRef in sync with the mounted stage's canvas element.
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (stage === null) return;
+    const container = stage.container();
+    stageElRef.current = container instanceof HTMLCanvasElement
+      ? container
+      : container.querySelector('canvas');
+  });
+
+  // Held Space = temporary Pan (slice C2). keydown `Space` arms it (OS
+  // auto-repeat is ignored), keyup and window blur disarm it — a missed
+  // keyup after the window loses focus must not stick. `preventDefault`
+  // stops the page from scrolling while Space is held over the fixture.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== ' ' || event.repeat) return;
+      event.preventDefault();
+      setSpacePan(true);
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key !== ' ') return;
+      setSpacePan(false);
+    };
+    const onBlur = () => setSpacePan(false);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
 
   // Fit restores the fitted view: `fitToView` over the wrapper's live
   // measured dimensions (the same source as the initial fit and the
@@ -320,33 +402,66 @@ function FixtureCanvasView() {
     return () => window.removeEventListener('keydown', onKey);
   }, [hasDraft]);
 
-  const beginDraft = () => {
-    const stage = stageRef.current;
-    if (stage === null || toolRef.current !== 'rectangle') return;
-    const position = stagePointerPosition(stage);
+  // Left-button pointer down: a pan gesture when the Pan tool or held Space
+  // is active, otherwise a Rectangle draft when the Rectangle tool is
+  // selected, otherwise nothing (the select tool is passive for now).
+  const beginGesture = (evt: Konva.KonvaEventObject<MouseEvent>) => {
+    const stageEl = stageElRef.current;
+    if (stageEl === null) return;
+    const toolNow = toolRef.current;
+    if (toolNow === 'pan' || (spacePanRef.current && toolNow !== 'select')) {
+      const position = eventPointerPosition(evt.evt, stageEl);
+      setPan({ start: position, delta: { x: 0, y: 0 } });
+      return;
+    }
+    if (toolNow !== 'rectangle') return;
+    const position = eventPointerPosition(evt.evt, stageEl);
     setDraft({ start: position, current: position });
   };
 
-  const moveDraft = () => {
-    const stage = stageRef.current;
+  // Left-button pointer move: pan offset deltas or draft preview.
+  const moveDraft = (evt: Konva.KonvaEventObject<MouseEvent>) => {
+    const stageEl = stageElRef.current;
+    const runningPan = panRef.current;
+    if (runningPan !== null) {
+      if (stageEl === null) return;
+      const position = eventPointerPosition(evt.evt, stageEl);
+      setPan({
+        start: runningPan.start,
+        delta: { x: position.x - runningPan.start.x, y: position.y - runningPan.start.y },
+      });
+      return;
+    }
+    if (stageEl === null) return;
     const current = draftRef.current;
-    if (stage === null || current === null) return;
-    setDraft({ start: current.start, current: stagePointerPosition(stage) });
+    if (current === null) return;
+    setDraft({ start: current.start, current: eventPointerPosition(evt.evt, stageEl) });
   };
 
   const cancelDraft = () => {
+    if (panRef.current !== null) {
+      setPan(null);
+      return;
+    }
     setDraft(null);
   };
 
-  const finishDraft = () => {
-    const stage = stageRef.current;
+  const finishDraft = (evt?: Konva.KonvaEventObject<MouseEvent>) => {
+    if (panRef.current !== null) {
+      // Pan gesture complete: the view already carries the final offset, so
+      // just drop the running gesture state. The document is untouched.
+      setPan(null);
+      return;
+    }
+    const stageEl = stageElRef.current;
     const current = draftRef.current;
     const view = transformRef.current;
     setDraft(null);
-    if (stage === null || current === null || view === null) return;
+    if (stageEl === null || current === null || view === null || evt === undefined) return;
+    const endPosition = eventPointerPosition(evt.evt, stageEl);
     const result = rectangleGeometryFromDrag(
       current.start,
-      stagePointerPosition(stage),
+      endPosition,
       view,
       FIXTURE_IMAGE_WIDTH,
       FIXTURE_IMAGE_HEIGHT,
@@ -369,6 +484,36 @@ function FixtureCanvasView() {
     // bounded, normalized, >= 1 px), the document stays untouched.
   };
 
+
+  // Apply the running pan: translate ONLY the view offset by the stage-local
+  // pointer delta (the scale is untouched — the view is a pure translation,
+  // so the image point under the cursor stays under the cursor). The
+  // functional setter composes each pointer move from the latest committed
+  // transform; the view stays out of the model history (invariant 4).
+  // The previously applied cumulative delta (so each pointer move applies
+  // only the *incremental* offset change, not the full cumulative delta
+  // from the gesture start).
+  const appliedPanDeltaRef = useRef<Vec2 | null>(null);
+  useEffect(() => {
+    if (pan === null) {
+      appliedPanDeltaRef.current = null;
+      return;
+    }
+    const prev = appliedPanDeltaRef.current ?? { x: 0, y: 0 };
+    const incX = pan.delta.x - prev.x;
+    const incY = pan.delta.y - prev.y;
+    appliedPanDeltaRef.current = { x: pan.delta.x, y: pan.delta.y };
+    if (incX === 0 && incY === 0) return;
+    setView((view: ViewTransform | null) =>
+      view === null
+        ? view
+        : {
+            ...view,
+            offsetX: view.offsetX + incX,
+            offsetY: view.offsetY + incY,
+          },
+    );
+  }, [pan, setView]);
 
   const rectangles = document.nodes.filter(
     (node): node is RectangleNode => node.kind === 'rectangle' && node.visible,
@@ -395,12 +540,22 @@ function FixtureCanvasView() {
           data-testid="tool-rectangle"
           className={tool === 'rectangle' ? 'tool active' : 'tool'}
           aria-pressed={tool === 'rectangle'}
-          onClick={() => {
-            setTool(tool === 'rectangle' ? 'select' : 'rectangle');
-            cancelDraft();
-          }}
+          onClick={() => setTool(tool === 'rectangle' ? 'select' : 'rectangle')}
         >
           Rectangle
+        </button>
+        <button
+          type="button"
+          data-testid="tool-pan"
+          className={tool === 'pan' ? 'tool active' : 'tool'}
+          aria-pressed={tool === 'pan'}
+          onClick={() => {
+            // Switching the persistent tool drops any running gesture.
+            cancelDraft();
+            setTool(tool === 'pan' ? 'select' : 'pan');
+          }}
+        >
+          Pan
         </button>
         <button
           type="button"
@@ -442,7 +597,7 @@ function FixtureCanvasView() {
           height={size.height}
           pixelRatio={window.devicePixelRatio}
           onMouseDown={(e) => {
-            if (e.evt.button === 0) beginDraft();
+            if (e.evt.button === 0) beginGesture(e);
           }}
           onMouseMove={moveDraft}
           onMouseUp={finishDraft}
@@ -486,6 +641,8 @@ function FixtureCanvasView() {
           ? ` Zoom ${Math.round((transform.scale / fitScale) * 100)}%.`
           : ''}
         {hasDraft ? ' Drag in progress (Escape cancels).' : ''}
+        {pan !== null ? ' Panning.' : ''}
+        {spacePan ? ' Hold Space to pan.' : ''}
       </p>
       {/* Dev-fixture-only, read-only model output for e2e assertions. */}
       <output
