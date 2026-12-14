@@ -1,5 +1,5 @@
 /**
- * WO-02 slices A1/B1/B2/C1/C2 — fitted fixture canvas (dev + `?fixture=1` only).
+ * WO-02 slices A1/B1/B2/C1/C2/D/E/F — fitted fixture canvas (dev + `?fixture=1` only).
  *
  * Renders the synthetic 640×480 local image (see `fixtureImage.ts`) as the
  * background of a Konva stage, fitted to the available workspace area with the
@@ -95,6 +95,25 @@
  * a polygon vertex — the Polygon tool only records clicks when pan is not
  * armed). Committed polygons render with `Konva.Line` (closed) in the shared
  * document order, mixed with rectangles and circles.
+ *
+ * Slice F adds a Select mode (active by default, with its own toolbar
+ * button): a left-button press on a committed shape selects it and a
+ * press on the background clears the selection. The hit is Konva's own
+ * `evt.target` — each committed shape carries its native Konva `id`
+ * (the document node's stable UUID), and the target's `id()` is the
+ * selected id (an empty id means background). Committed shapes keep their
+ * translucent fill and outline; a selected shape renders a distinct,
+ * un-dashed highlight outline, and the status line names the selected
+ * shape. The selection is transient viewport state (like the tool and the
+ * view transform): it never enters the model history, so selecting,
+ * deselecting, undoing or redoing leave the document byte-identical. A
+ * freshly committed shape selects itself; a stale selection (the shape
+ * was removed by undo/redo or a later document change) is cleared
+ * automatically. Panning still takes priority in every tool, including
+ * Select: a Pan-tool or held-Space press never changes the selection.
+ * Draft previews (rectangle/circle drag and polygon clicks) are rendered
+ * with `listening={false}` so they are never hit-testable and never
+ * receive or forward pointer events.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -143,6 +162,9 @@ const CIRCLE_STROKE_WIDTH = 1.5;
 const POLYGON_FILL = 'rgba(168, 85, 247, 0.35)';
 const POLYGON_STROKE = '#7e22ce';
 const POLYGON_STROKE_WIDTH = 1.5;
+/** Selection highlight: distinct from every committed shape stroke. */
+const SELECT_STROKE = '#f97316';
+const SELECT_STROKE_WIDTH = 2.5;
 
 /** Per-notch wheel-zoom factor: deltaY -100 (one notch) multiplies the scale by this. */
 const WHEEL_ZOOM_STEP = 1.125;
@@ -155,7 +177,8 @@ const MIN_ZOOM_FACTOR = 0.25;
 const MAX_ZOOM_FACTOR = 8;
 
 /** Active tool: the persistent toolbar selection. The pan tool makes every
- *  left-button drag a pan gesture; select is passive (WO-02 later slices). */
+ *  left-button drag a pan gesture; select (slice F) hit-tests with Konva's
+ *  own pointer target and is the default tool. */
 type Tool = 'select' | 'rectangle' | 'circle' | 'polygon' | 'pan';
 
 /** Transient draft state while a left-button drag is in progress. */
@@ -250,7 +273,34 @@ function useFixtureHistory(initial: AnnotationDocument) {
   // `canUndo`/`canRedo` are read on every render (a state change always
   // triggers one); clicking a button that can no longer act is a no-op, so
   // the button's `disabled` state only needs to track renders.
-  return { present, commit, undo, redo, canUndo: line.canUndo(), canRedo: line.canRedo() };
+  return {
+    present,
+    commit,
+    undo,
+    redo,
+    canUndo: line.canUndo(),
+    canRedo: line.canRedo(),
+    // The underlying line, so callers can read the restored document
+    // synchronously after undo/redo (the React state update is async).
+    line,
+  };
+}
+
+/**
+ * Slice F: the selected committed shape (visible, present in the given
+ * document), or undefined when the id is absent (no selection) or the shape
+ * was removed from / is not visible in that document. Pure: the render uses
+ * it for the highlight + status name, and the Undo/Redo buttons use it to
+ * clear a stale transient selection in the same click.
+ */
+function selectedShapeIn(
+  document: AnnotationDocument,
+  selectedId: string | null,
+): RectangleNode | CircleNode | PolygonNode | undefined {
+  if (selectedId === null) return undefined;
+  const node = document.nodes.find((n) => n.id === selectedId);
+  if (node === undefined || node.kind === 'group' || !node.visible) return undefined;
+  return node;
 }
 
 /** Name of the next shape the Rectangle tool appends ("Rectangle", "Rectangle 2", ...). */
@@ -297,45 +347,83 @@ function eventPointerPosition(evt: MouseEvent, stageEl: HTMLCanvasElement): Vec2
 /** One rectangle in native image coordinates (child of the fitted group). */
 function FixtureRect(props: {
   geometry: RectangleGeometry;
+  /** Native Konva node id (the document node's stable UUID) for hit identity. */
+  id?: string;
   fill: string;
   stroke: string;
   strokeWidth: number;
+  /** Selection highlight: a distinct, un-dashed outline. */
+  selected?: boolean;
+  /** Draft previews never participate in hit testing (slice F). */
+  listening?: boolean;
   dash?: number[];
 }) {
-  const { geometry, fill, stroke, strokeWidth, dash } = props;
+  const { geometry, id, fill, stroke, strokeWidth, selected, listening, dash } = props;
   return (
-    <KonvaRect
-      x={geometry.x}
-      y={geometry.y}
-      width={geometry.width}
-      height={geometry.height}
-      fill={fill}
-      stroke={stroke}
-      strokeWidth={strokeWidth}
-      dash={dash}
-    />
+    <>
+      <KonvaRect
+        id={id}
+        x={geometry.x}
+        y={geometry.y}
+        width={geometry.width}
+        height={geometry.height}
+        fill={fill}
+        stroke={stroke}
+        strokeWidth={strokeWidth}
+        dash={dash}
+        listening={listening}
+      />
+      {selected ? (
+        <KonvaRect
+          listening={false}
+          x={geometry.x}
+          y={geometry.y}
+          width={geometry.width}
+          height={geometry.height}
+          stroke={SELECT_STROKE}
+          strokeWidth={SELECT_STROKE_WIDTH}
+        />
+      ) : null}
+    </>
   );
 }
 
 /** One circle in native image coordinates (child of the fitted group). */
 function FixtureCircle(props: {
   geometry: CircleGeometry;
+  id?: string;
   fill: string;
   stroke: string;
   strokeWidth: number;
+  selected?: boolean;
+  listening?: boolean;
   dash?: number[];
 }) {
-  const { geometry, fill, stroke, strokeWidth, dash } = props;
+  const { geometry, id, fill, stroke, strokeWidth, selected, listening, dash } = props;
   return (
-    <KonvaCircle
-      x={geometry.cx}
-      y={geometry.cy}
-      radius={geometry.radius}
-      fill={fill}
-      stroke={stroke}
-      strokeWidth={strokeWidth}
-      dash={dash}
-    />
+    <>
+      <KonvaCircle
+        id={id}
+        x={geometry.cx}
+        y={geometry.cy}
+        radius={geometry.radius}
+        fill={fill}
+        stroke={stroke}
+        strokeWidth={strokeWidth}
+        dash={dash}
+        listening={listening}
+      />
+      {selected ? (
+        <KonvaCircle
+          listening={false}
+          x={geometry.cx}
+          y={geometry.cy}
+          radius={geometry.radius}
+          stroke={SELECT_STROKE}
+          strokeWidth={SELECT_STROKE_WIDTH}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -345,21 +433,38 @@ function FixtureCircle(props: {
  *  single contour). */
 function FixturePolygon(props: {
   geometry: PolygonGeometry;
+  id?: string;
   fill: string;
   stroke: string;
   strokeWidth: number;
+  selected?: boolean;
+  listening?: boolean;
   dash?: number[];
 }) {
-  const { geometry, fill, stroke, strokeWidth, dash } = props;
+  const { geometry, id, fill, stroke, strokeWidth, selected, listening, dash } = props;
+  const points = geometry.points.flatMap((pt) => [pt.x, pt.y]);
   return (
-    <KonvaLine
-      points={geometry.points.flatMap((pt) => [pt.x, pt.y])}
-      closed
-      fill={fill}
-      stroke={stroke}
-      strokeWidth={strokeWidth}
-      dash={dash}
-    />
+    <>
+      <KonvaLine
+        id={id}
+        points={points}
+        closed
+        fill={fill}
+        stroke={stroke}
+        strokeWidth={strokeWidth}
+        dash={dash}
+        listening={listening}
+      />
+      {selected ? (
+        <KonvaLine
+          listening={false}
+          points={points}
+          closed
+          stroke={SELECT_STROKE}
+          strokeWidth={SELECT_STROKE_WIDTH}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -382,6 +487,13 @@ function FixtureCanvasView() {
   // In-progress polygon draft (slice E): clicks + the view transform frozen
   // at the first click. Transient — never committed until Enter/Finish.
   const [polygonDraft, setPolygonDraft] = useState<PolygonDraftState | null>(null);
+  // The selected committed shape's node id (slice F). Transient viewport
+  // state: it never enters the model history, and no selection change ever
+  // adds a history entry. The displayed selected node is derived from the
+  // current document on render (an id absent from it renders nothing); the
+  // Undo/Redo buttons additionally clear the id when the shape is gone from
+  // the restored document.
+  const [selectedId, setSelectedId] = useState<string | null>(null);
 
   // Gesture handlers run outside React's render cycle; keep the latest
   // values reachable without rebinding the Stage on every render.
@@ -550,8 +662,21 @@ function FixtureCanvasView() {
     if (stageEl === null) return;
     const toolNow = toolRef.current;
     const position = eventPointerPosition(evt.evt, stageEl);
-    if (toolNow === 'pan' || (spacePanRef.current && toolNow !== 'select')) {
+    // Pan takes priority in EVERY tool, including Select: a Pan-tool press
+    // or a held-Space press pans (and suppresses selection while panning —
+    // the selection is not changed by a pan gesture in any tool).
+    if (toolNow === 'pan' || spacePanRef.current) {
       setPan({ start: position, delta: { x: 0, y: 0 } });
+      return;
+    }
+    if (toolNow === 'select') {
+      // Select (slice F): Konva's own hit result (`evt.target`, the
+      // topmost LISTENING node under the pointer) carries the selected
+      // shape's native Konva id (the document node's stable UUID); the
+      // Stage itself (background) carries an empty id and clears the
+      // selection. Draft overlays are listening={false} so they are never
+      // the target.
+      setSelectedId(evt.target.id() || null);
       return;
     }
     if (toolNow === 'polygon') {
@@ -647,6 +772,9 @@ function FixtureCanvasView() {
     if (created.ok) {
       // One completed gesture = exactly one history entry; the hook's
       // `commit` also mirrors the new present into React state.
+      // Slice F: a newly committed shape selects itself (the appended
+      // node is the one the gesture just created).
+      setSelectedId(created.document.nodes.at(-1)?.id ?? null);
       history.commit(created.document);
     }
     // On failure (incomplete / duplicate / out-of-bounds / zero-area) the
@@ -724,7 +852,10 @@ function FixtureCanvasView() {
     if (created.ok) {
       // One completed gesture = exactly one history entry; the hook's
       // `commit` also mirrors the new present (and thus the undo/redo
-      // disabled states) into React state.
+      // disabled states) into React state. Slice F: a newly committed
+      // shape selects itself (the appended node is the one the gesture
+      // just created).
+      setSelectedId(created.document.nodes.at(-1)?.id ?? null);
       history.commit(created.document);
     }
     // If the command fails (cannot happen for the pure gesture geometry:
@@ -772,6 +903,14 @@ function FixtureCanvasView() {
     (node): node is PolygonNode => node.kind === 'polygon' && node.visible,
   );
 
+  // Slice F: the currently selected shape (visible, present in the current
+  // document), or undefined when the selection is stale (its shape was
+  // removed by undo/redo or any later document change).
+  const selectedNode =
+    selectedId !== null
+      ? (selectedShapeIn(document, selectedId) ?? undefined)
+      : undefined;
+
   // The draft preview and the commit use the same pure mapping, selected by
   // the active drawing tool (tool switching cancels any running draft).
   const draftResult =
@@ -799,10 +938,27 @@ function FixtureCanvasView() {
       <div className="fixture-toolbar" role="toolbar" aria-label="Fixture tools">
         <button
           type="button"
+          data-testid="tool-select"
+          className={tool === 'select' ? 'tool active' : 'tool'}
+          aria-pressed={tool === 'select'}
+          onClick={() => {
+            // Switching the persistent tool drops any running gesture.
+            cancelDraft();
+            setTool('select');
+          }}
+        >
+          Select
+        </button>
+        <button
+          type="button"
           data-testid="tool-rectangle"
           className={tool === 'rectangle' ? 'tool active' : 'tool'}
           aria-pressed={tool === 'rectangle'}
-          onClick={() => setTool(tool === 'rectangle' ? 'select' : 'rectangle')}
+          onClick={() => {
+            // Switching the persistent tool drops any running gesture.
+            cancelDraft();
+            setTool(tool === 'rectangle' ? 'select' : 'rectangle');
+          }}
         >
           Rectangle
         </button>
@@ -859,7 +1015,19 @@ function FixtureCanvasView() {
           data-testid="history-undo"
           className="tool"
           disabled={!history.canUndo}
-          onClick={history.undo}
+          onClick={() => {
+            history.undo();
+            // Slice F: the line's present is updated synchronously by
+            // undo(); the React `present` state is NOT (it is still the old
+            // snapshot in this render), so read the restored document from
+            // the line. Clear the transient selection if the restored
+            // document lacks the selected shape (no history entry is added
+            // for the clear itself).
+            const restored = history.line.getPresent();
+            if (selectedShapeIn(restored, selectedId) === undefined) {
+              setSelectedId(null);
+            }
+          }}
         >
           Undo
         </button>
@@ -868,7 +1036,15 @@ function FixtureCanvasView() {
           data-testid="history-redo"
           className="tool"
           disabled={!history.canRedo}
-          onClick={history.redo}
+          onClick={() => {
+            history.redo();
+            // Slice F: same as Undo — read the restored document from the
+            // line (the React `present` snapshot is stale in this render).
+            const restored = history.line.getPresent();
+            if (selectedShapeIn(restored, selectedId) === undefined) {
+              setSelectedId(null);
+            }
+          }}
         >
           Redo
         </button>
@@ -906,32 +1082,40 @@ function FixtureCanvasView() {
             <Group x={transform.offsetX} y={transform.offsetY} scaleX={transform.scale} scaleY={transform.scale}>
               <Image image={fixture} width={FIXTURE_IMAGE_WIDTH} height={FIXTURE_IMAGE_HEIGHT} />
               {/* Committed shapes in shared document order (earlier =
-                  underneath): rectangles and circles are both rendered from
-                  the same filtered `document.nodes` order. */}
+                  underneath): every kind is rendered from the same filtered
+                  `document.nodes` order. Each carries its native Konva id
+                  (the document node's stable UUID) so Konva's hit result
+                  identifies the shape (slice F). */}
               {document.nodes.map((node) =>
                 node.kind === 'rectangle' && node.visible ? (
                   <FixtureRect
                     key={node.id}
+                    id={node.id}
                     geometry={node.geometry}
                     fill={RECT_FILL}
                     stroke={RECT_STROKE}
                     strokeWidth={RECT_STROKE_WIDTH}
+                    selected={node.id === selectedId}
                   />
                 ) : node.kind === 'circle' && node.visible ? (
                   <FixtureCircle
                     key={node.id}
+                    id={node.id}
                     geometry={node.geometry}
                     fill={CIRCLE_FILL}
                     stroke={CIRCLE_STROKE}
                     strokeWidth={CIRCLE_STROKE_WIDTH}
+                    selected={node.id === selectedId}
                   />
                 ) : node.kind === 'polygon' && node.visible ? (
                   <FixturePolygon
                     key={node.id}
+                    id={node.id}
                     geometry={node.geometry}
                     fill={POLYGON_FILL}
                     stroke={POLYGON_STROKE}
                     strokeWidth={POLYGON_STROKE_WIDTH}
+                    selected={node.id === selectedId}
                   />
                 ) : null,
               )}
@@ -944,6 +1128,7 @@ function FixtureCanvasView() {
                 <>
                   {polygonDraft.points.length > 1 ? (
                     <KonvaLine
+                      listening={false}
                       points={polygonDraft.points.flatMap((pt) => [pt.x, pt.y])}
                       stroke={POLYGON_STROKE}
                       strokeWidth={POLYGON_STROKE_WIDTH}
@@ -953,6 +1138,7 @@ function FixtureCanvasView() {
                   {polygonDraft.points.map((pt, index) => (
                     <KonvaLine
                       key={`polygon-draft-vertex-${index}`}
+                      listening={false}
                       points={[pt.x - 2, pt.y - 2, pt.x + 2, pt.y - 2, pt.x + 2, pt.y + 2, pt.x - 2, pt.y + 2]}
                       closed
                       fill={POLYGON_STROKE}
@@ -968,6 +1154,7 @@ function FixtureCanvasView() {
                     fill={CIRCLE_FILL}
                     stroke={CIRCLE_STROKE}
                     strokeWidth={CIRCLE_STROKE_WIDTH}
+                    listening={false}
                     dash={[6, 4]}
                   />
                 ) : (
@@ -976,6 +1163,7 @@ function FixtureCanvasView() {
                     fill={RECT_FILL}
                     stroke={RECT_STROKE}
                     strokeWidth={RECT_STROKE_WIDTH}
+                    listening={false}
                     dash={[6, 4]}
                   />
                 ))}
@@ -988,6 +1176,9 @@ function FixtureCanvasView() {
       </div>
       <p className="fixture-status" role="status" aria-live="polite">
         Fixture: {rectangles.length} rectangle(s), {circles.length} circle(s), {polygons.length} polygon(s) in the document.
+        {selectedNode !== undefined
+          ? ` Selected: ${selectedNode.name} (${selectedNode.kind}).`
+          : ''}
         {transform !== null && fitScale !== null
           ? ` Zoom ${Math.round((transform.scale / fitScale) * 100)}%.`
           : ''}

@@ -411,3 +411,55 @@ After human approval and preflight, issue `work-orders/01-foundation.md` against
   final visual evidence (desktop 1280x800 screenshot).
 - Explicitly not next: grouping/visibility (WO-03), persistence (WO-04),
   deployment (WO-05/06).
+
+
+## WO-02 update — slice F Select tool (executor, 2026-12-14)
+
+- Verified base SHA/date: `9355000` (WO-02 E, 2026-12-14) on
+  `feature/02-canvas-editor`; tree clean before this slice.
+- PR: same shared WO-02 draft PR #3 (`feature/02-canvas-editor` -> `main`),
+  draft, not merged. CI runs on push; status recorded in the PR run logs.
+- Acceptance IDs implemented and evidenced: select portion of the WO-02
+  canvas acceptance and P0-04 (topmost hit, background clear; tree access,
+  Shift-click and screenshot still later slices) and P0-05 (selected name
+  displayed). Scope evidence: (1) `FixtureCanvas.tsx` adds a Select tool
+  (the default, with its own toolbar button `data-testid="tool-select"`):
+  a left-button press in Select mode sets `selectedId` to Konva's own hit
+  result — `evt.target.id()` (the topmost LISTENING node under the pointer;
+  committed shapes carry their native Konva id = the document node's stable
+  UUID, the Stage/background carries an empty id and clears the selection).
+  The select branch sits in `beginGesture` immediately after the pan
+  branch (Pan-tool or held-Space pan takes priority in EVERY tool, so a pan
+  press never selects or clears). Committed shapes render with a distinct
+  un-dashed highlight outline (`#f97316`, 2.5px) when selected and the
+  status line names the selected shape. Draft previews (rectangle/circle
+  drag and polygon clicks/markers) are `listening={false}` so they are
+  never hit-testable. A newly committed shape (rectangle/circle/polygon)
+  selects itself (the appended node's id). The selection is transient
+  viewport state (like the tool and view transform): it never enters the
+  model history, and the displayed selected node is derived from
+  `document.nodes` on render (a stale id renders nothing); the Undo/Redo
+  buttons clear the id when the restored document (read from
+  `history.line.getPresent()`) lacks the shape. The Rectangle tool button
+  now also cancels any running gesture on switch (consistent with the
+  other tool buttons). (2) One short Playwright Chromium case
+  (`frontend/e2e/select.spec.ts`): a real-pointer rectangle drag commits a
+  rectangle, a real-pointer circle drag commits an OVERLAPPING circle
+  (later in document order = topmost); with Select active, a real click in
+  the rectangle-only region selects the rectangle, a real click in the
+  overlap region selects the LATER shape (circle — Konva's actual topmost
+  hit), and a real click on the letterbox background clears the selection;
+  the document stays byte-identical across every selection change; a fresh
+  rectangle commits and selects itself; Undo (which removes the selected
+  shape) clears the selection and Redo restores the shape without
+  re-selecting it.
+- Missing/failed/skipped/blocked evidence: shape editing (move/resize),
+  keyboard shortcuts, Shift multi-selection, tree access to a lower
+  overlapping shape, desktop 1280x800 selection screenshot — NOT
+  IMPLEMENTED (later WO-02 slices). No backend or CI changes in this
+  slice.
+- Approved deviations and risks: none. No new npm dependencies.
+- Next: WO-02 slices — shape editing (move/resize), final visual evidence
+  (desktop 1280x800 screenshot).
+- Explicitly not next: grouping/visibility (WO-03), persistence (WO-04),
+  deployment (WO-05/06).

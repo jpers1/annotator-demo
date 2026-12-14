@@ -1,15 +1,19 @@
 # Image Annotation Platform — P0 prototype
 
-**Status: WO-01 implemented, WO-02 in progress (slices A1–C2 + D)** — locked
+**Status: WO-01 implemented, WO-02 in progress (slices A1–F)** — locked
 scaffold and native renderer-independent document foundation (domain model,
 validation, commands, bounded history, view transforms, frontend
 build/lint/test baseline, backend API scaffold, CI). WO-02 adds a dev-only
-fitted fixture canvas (`npm run dev` + `?fixture=1`) with Rectangle and Circle
-draw tools, Undo/Redo, cursor-relative wheel zoom + Fit and Pan (tool or held
-Space). The rest of canvas editing (WO-02: select, polygon, shape editing),
-grouping/visibility UX (WO-03), persistence (WO-04) and
-deployment/verification (WO-05/06) are **not implemented yet**. See
-`work-orders/` for scope of each step.
+fitted fixture canvas (`npm run dev` + `?fixture=1`) with Select, Rectangle,
+Circle and Polygon draw tools, Undo/Redo, cursor-relative wheel zoom + Fit
+and Pan (tool or held Space). Select hit-tests with Konva's own pointer
+target (each committed shape carries its native Konva id); a click on a
+shape selects it, a click on the background clears, a new shape selects
+itself, and a stale selection is cleared on Undo/Redo — the selection is
+transient viewport state and never enters the model history. The rest of
+canvas editing (WO-02: shape editing/move/resize), grouping/visibility UX
+(WO-03), persistence (WO-04) and deployment/verification (WO-05/06) are
+**not implemented yet**. See `work-orders/` for scope of each step.
 
 A self-hosted, browser-based vector annotation editor for computer vision
 domain experts. P0 is a single-user functional prototype; it is not
@@ -103,7 +107,7 @@ Run pytest from `backend/` (documented command: `python -m pytest`, which puts
 
 ### Not implemented yet (do not claim as available)
 
-- Select tool, polygon drawing, selection, shape editing, keyboard shortcuts — later WO-02 slices (the dev fixture Rectangle and Circle tools are WO-02 B1/D; pan is C2)
+- Shape editing (move/resize) and keyboard shortcuts — later WO-02 slices (the dev fixture Select, Rectangle, Circle and Polygon tools are WO-02 F/B1/D/E; pan is C2)
 - Compose/Nginx deployment, outages, volume survival — WO-05
 - Image upload, document persistence, real `/healthz` readiness — WO-04
 
