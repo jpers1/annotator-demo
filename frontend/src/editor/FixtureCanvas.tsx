@@ -154,9 +154,32 @@
  * once through the existing `BoundedHistory` (one gesture = one history
  * step); a rejected result is NOT committed — the document stays
  * byte-identical, the renderer is restored to the model and a short status
- * is shown. Circle and polygon resizing are out of scope for this slice
- * (the Transformer attaches to a rectangle only), and moving a selected
- * shape (slice G) is unchanged.
+ * is shown. Moving a selected shape (slice G) is unchanged.
+ *
+ * Slice I extends the SAME Konva Transformer to the single selected
+ * CIRCLE: the one Transformer's configuration is now conditional on the
+ * selected kind — a CIRCLE carries `keepRatio={true}` plus
+ * `enabledAnchors` restricted to the four CORNERS only, so it is resized
+ * by uniform scale around its opposite (fixed) corner and always remains
+ * circular (its model is a single radius; no separate axes and no
+ * rotation or flips), while the RECTANGLE path is unchanged (all eight
+ * anchors, independent edges). The circle's native Konva geometry lives
+ * on `x`/`y` (the center) and `radius`; during a corner handle drag
+ * Konva rewrites the local x/y and a UNIFORM scaleX/scaleY in place (the
+ * viewport scale is on the parent fitted group, as for rectangles — the
+ * math is zoom-independent, invariant 2). On `transformend` the committed
+ * geometry is normalized to ONE native `{cx, cy, radius}` update:
+ * `cx`/`cy` are read from the node's local x/y and `radius` from the
+ * model radius times the uniform positive local scale (a non-uniform,
+ * non-finite or non-positive scale is invalid and is never committed).
+ * The temporary scale and position are reset (unit scale, authoritative
+ * center) before the single `updateShapeGeometry` runs, exactly as for
+ * rectangles: only a valid, image-bounded result is committed once
+ * through the existing `BoundedHistory` (one gesture = one history step);
+ * an invalid or out-of-bounds result is NOT committed — the document
+ * stays byte-identical, the renderer is already restored and a short
+ * status is shown. Polygon resizing stays out of scope (the Transformer
+ * never attaches to a polygon).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -611,9 +634,11 @@ function FixtureCanvasView() {
   // stage-local pointer positions from native mouse events (exact, no
   // Konva animation-frame lag).
   const stageElRef = useRef<HTMLCanvasElement | null>(null);
-  // Slice H: the Konva Transformer (rendered as a sibling of the fitted
-  // Group). It is attached/detached imperatively through the Stage/shape
-  // id — the React node instance only carries its configuration.
+  // Slice H/I: the one Konva Transformer for the single selected RECTANGLE
+  // or CIRCLE (rendered as a sibling of the fitted Group). It is
+  // attached/detached imperatively through the Stage/shape id — the React
+  // node instance only carries its configuration (which differs for
+  // circles: `keepRatio` + corner-only anchors, slice I).
   const transformerRef = useRef<Konva.Transformer | null>(null);
 
   // Keep stageElRef in sync with the mounted stage's canvas element.
@@ -1062,37 +1087,66 @@ function FixtureCanvasView() {
     const node = evt.target as Konva.Node;
     const nodeId = node.id();
     // The gesture resizes exactly one shape: the node the Transformer is
-    // attached to. If it is no longer a visible rectangle in the present
-    // document (document changed mid-gesture), there is nothing to commit.
+    // attached to. If it is no longer a visible rectangle or circle in the
+    // present document (document changed mid-gesture), there is nothing to
+    // commit.
     const shape = history.present.nodes.find(
-      (n): n is RectangleNode => n.id === nodeId && n.kind === 'rectangle' && n.visible,
+      (n): n is RectangleNode | CircleNode =>
+        n.id === nodeId && (n.kind === 'rectangle' || n.kind === 'circle') && n.visible,
     );
     // Restore the node to its authoritative state FIRST: the model position
-    // (rect top-left) plus unit scale (the transient Konva scale is a resize
-    // artifact, never model data — invariant 1). Whether the commit is
-    // accepted or rejected, the renderer must end at the model geometry.
+    // (rect top-left, circle center) plus unit scale (the transient Konva
+    // scale is a resize artifact, never model data — invariant 1). Whether
+    // the commit is accepted or rejected, the renderer must end at the
+    // model geometry.
     const geometry = shape?.geometry;
     if (geometry === undefined) {
       node.scale({ x: 1, y: 1 });
       node.getLayer()?.batchDraw();
       return;
     }
+    const authoritative: Vec2 =
+      'cx' in geometry ? { x: geometry.cx, y: geometry.cy } : { x: geometry.x, y: geometry.y };
     const scaleX = node.scaleX();
     const scaleY = node.scaleY();
     const x = node.x();
     const y = node.y();
     node.scale({ x: 1, y: 1 });
-    node.position({ x: geometry.x, y: geometry.y });
+    node.position(authoritative);
     node.getLayer()?.batchDraw();
-    const width = geometry.width * scaleX;
-    const height = geometry.height * scaleY;
-    // Not finite (e.g. a degenerate transform state) is never committed:
-    // the document stays byte-identical and the node is already restored.
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) {
-      setResizeError('Resize rejected: invalid geometry.');
-      return;
+
+    let next: RectangleGeometry | CircleGeometry;
+    if ('cx' in geometry) {
+      // Slice I — circle: the committed geometry is ONE native
+      // {cx, cy, radius} update. cx/cy are read from the node's local x/y
+      // (its own x/y are its center in image units — the viewport scale is
+      // on the parent fitted group), and the radius from the model radius
+      // times a UNIFORM positive local scale (the circle Transformer keeps
+      // the scale uniform through keepRatio; a non-uniform scale would
+      // imply an ellipse, which the model cannot represent, so it is
+      // treated as invalid and never committed).
+      const uniform =
+        Number.isFinite(scaleX) &&
+        Number.isFinite(scaleY) &&
+        scaleX > 0 &&
+        Math.abs(scaleX - scaleY) <= 1e-9;
+      const radius = uniform ? geometry.radius * scaleX : NaN;
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(radius)) {
+        setResizeError('Resize rejected: invalid geometry.');
+        return;
+      }
+      next = { cx: x, cy: y, radius };
+    } else {
+      // Slice H — rectangle: the moved top-left corner plus the unit-
+      // scaled model width/height (independently for x and y).
+      const width = geometry.width * scaleX;
+      const height = geometry.height * scaleY;
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) {
+        setResizeError('Resize rejected: invalid geometry.');
+        return;
+      }
+      next = { x, y, width, height };
     }
-    const next: RectangleGeometry = { x, y, width, height };
     const result = updateShapeGeometry(history.present, nodeId, next);
     if (result.ok) {
       // `updateShapeGeometry` returns the same document reference for a
@@ -1100,10 +1154,14 @@ function FixtureCanvasView() {
       // handle drag that produced no change adds no history entry.
       history.commit(result.document);
     } else {
-      // Rejected (e.g. the resized rectangle would leave the image or is
+      // Rejected (e.g. the resized shape would leave the image or is
       // below the 1 image pixel floor): the document stays byte-identical
       // (never committed) and a short status names the failure.
-      setResizeError('Resize rejected: rectangle would leave the image.');
+      setResizeError(
+        'cx' in next
+          ? 'Resize rejected: circle would leave the image.'
+          : 'Resize rejected: rectangle would leave the image.',
+      );
     }
   };
 
@@ -1170,36 +1228,45 @@ function FixtureCanvasView() {
   // stable UUID) inside an effect that runs after Konva has created the
   // node; it detaches (and the transient selection clears) whenever the
   // selection or the tool changes.
-  const selectedRectangle =
-    selectedNode !== undefined && selectedNode.kind === 'rectangle' ? selectedNode : undefined;
+  // Slice I: the resizable selection is a single selected RECTANGLE or
+  // CIRCLE (polygons are never attached); the Transformer configuration
+  // differs per kind (circles: keepRatio + corner-only anchors).
+  const selectedResizableView =
+    selectedNode !== undefined &&
+    (selectedNode.kind === 'rectangle' || selectedNode.kind === 'circle')
+      ? selectedNode
+      : undefined;
   const canResizeShape =
-    tool === 'select' && !spacePan && selectedRectangle !== undefined;
+    tool === 'select' && !spacePan && selectedResizableView !== undefined;
+  const resizeIsCircle =
+    selectedResizableView !== undefined && selectedResizableView.kind === 'circle';
 
-  // Slice H: keep the Transformer attached to exactly the single selected
-  // rectangle (native node looked up through the Stage by its stable UUID).
-  // The transformer renders only while `canResizeShape` (Select mode, pan
-  // not armed, a visible rectangle is selected); this effect re-runs on
-  // every selection/tool change and on each document render, so a stale
-  // attach (the shape was removed by undo/redo) or a tool/Space change
-  // detaches it. While attached, Konva's Transformer rewrites the native
-  // node's local position/scale as the transient resize preview; the node
-  // is restored and one bounded `updateShapeGeometry` is committed (or a
+  // Slice H/I: keep the ONE Transformer attached to exactly the single
+  // selected resizable shape (rectangle or circle — native node looked up
+  // through the Stage by its stable UUID). The transformer renders only
+  // while `canResizeShape` (Select mode, pan not armed, a visible
+  // rectangle or circle is selected); this effect re-runs on every
+  // selection/tool change and on each document render, so a stale attach
+  // (the shape was removed by undo/redo) or a tool/Space change detaches
+  // it. While attached, Konva's Transformer rewrites the native node's
+  // local position/scale as the transient resize preview; the node is
+  // restored and one bounded `updateShapeGeometry` is committed (or a
   // short status shown) by `onShapeTransformEnd` on `transformend`.
   useEffect(() => {
     const transformer = transformerRef.current;
     if (transformer === null) return;
-    if (!canResizeShape || selectedRectangle === undefined) {
+    if (!canResizeShape || selectedResizableView === undefined) {
       if (transformer.nodes().length > 0) transformer.detach();
       return;
     }
     const stage = stageRef.current;
     if (stage === null) return;
-    const node = stage.findOne(`#${selectedRectangle.id}`);
+    const node = stage.findOne(`#${selectedResizableView.id}`);
     if (node === null || node === undefined) return; // not created yet
     // (first render); the next effect run (any state change) retries with
     // the live node.
     if (transformer.nodes()[0] !== node) transformer.nodes([node]);
-  }, [canResizeShape, selectedRectangle]);
+  }, [canResizeShape, selectedResizableView]);
 
   // The draft preview and the commit use the same pure mapping, selected by
   // the active drawing tool (tool switching cancels any running draft).
@@ -1464,39 +1531,51 @@ function FixtureCanvasView() {
                   />
                 ))}
             </Group>
-            {/* Slice H: one Konva Transformer — a SIBLING of the fitted Group
-                inside the same Layer. Its anchors render in STAGE coordinates
-                (the Transformer applies its own, non-scaled transform), so
-                the handles stay the same on-screen size at any zoom while the
-                attached native rectangle is resized in local image units.
-                It resizes the single selected RECTANGLE only: no rotation
-                (rotateEnabled=false), no flips/mirrors (flipEnabled=false),
-                independent edges (keepRatio=false), and anchor hit regions
-                exactly covering the native geometry (ignoreStroke). It is
-                attached/detached imperatively (through the Stage/shape id) by
-                the effect above, so `nodes` is never passed as a React prop.
-                While a handle is dragged, Konva's native transform is the
-                transient preview; `transformend` resets the node's
-                position/scale and commits one bounded
-                `updateShapeGeometry` (or shows a short status on rejection). */}
+            {/* Slice H/I: one Konva Transformer — a SIBLING of the fitted
+                Group inside the same Layer. Its anchors render in STAGE
+                coordinates (the Transformer applies its own, non-scaled
+                transform), so the handles stay the same on-screen size at
+                any zoom while the attached native shape is resized in
+                local image units. It resizes the single selected
+                RECTANGLE or CIRCLE: no rotation (rotateEnabled=false), no
+                flips/mirrors (flipEnabled=false), and anchor hit regions
+                exactly covering the native geometry (ignoreStroke — for a
+                circle that box is [cx-r, cy-r] to [cx+r, cy+r], the same
+                projection the rectangle path uses). Rectangles resize with
+                all eight anchors and independent edges (keepRatio=false);
+                a CIRCLE (slice I) uses keepRatio=true with CORNER-only
+                anchors, so every handle drag is a uniform scale about the
+                opposite (fixed) corner and the shape stays a circle. It is
+                attached/detached imperatively (through the Stage/shape id)
+                by the effect above, so `nodes` is never passed as a React
+                prop. While a handle is dragged, Konva's native transform
+                is the transient preview; `transformend` resets the
+                node's position/scale and commits one bounded
+                `updateShapeGeometry` (or shows a short status on
+                rejection). */}
             {canResizeShape ? (
               <Transformer
                 ref={transformerRef}
                 rotateEnabled={false}
                 flipEnabled={false}
-                keepRatio={false}
+                keepRatio={resizeIsCircle}
                 ignoreStroke
                 shouldOverdrawWholeArea={false}
                 useSingleNodeRotation={false}
+                enabledAnchors={
+                  resizeIsCircle
+                    ? ['top-left', 'top-right', 'bottom-left', 'bottom-right']
+                    : undefined
+                }
                 onTransformEnd={onShapeTransformEnd}
                 onMouseDown={(e) => {
                   // A Transformer anchor hit must NOT reach the Stage
                   // pointer-down handler: anchors carry an empty Konva id, so
                   // a bubbled press would run the Select hit-test and CLEAR
-                  // the very rectangle being resized. The Transformer
-                  // starts its own gesture from this press (and
-                  // `transformend` fires with the attached shape as
-                  // `evt.target` regardless).
+                  // the very shape being resized. The Transformer starts
+                  // its own gesture from this press (and `transformend`
+                  // fires with the attached shape as `evt.target`
+                  // regardless).
                   e.cancelBubble = true;
                 }}
               />
