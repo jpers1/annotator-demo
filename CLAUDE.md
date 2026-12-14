@@ -1,0 +1,3 @@
+# Claude Code — project governance
+
+The single authoritative project constitution is `AGENTS.md` in the repository root. Read it in full before any investigation or change. Also read the referenced product, architecture, data/API and test contracts and the assigned `work-orders/` file. All its rules apply equally to Claude Code, including VM boundaries, one authorized work order/PR, no direct pushes to main, no self-merge, explicit non-goals, test evidence, and truthful final reporting. This file is intentionally a thin pointer to avoid divergence between execution agents. If `AGENTS.md` or an assigned work order is unavailable, stop and report rather than improvise.
