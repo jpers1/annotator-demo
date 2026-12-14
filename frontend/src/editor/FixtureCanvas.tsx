@@ -1,5 +1,5 @@
 /**
- * WO-02 slices A1/B1 — fitted fixture canvas (dev + `?fixture=1` only).
+ * WO-02 slices A1/B1/B2/C1 — fitted fixture canvas (dev + `?fixture=1` only).
  *
  * Renders the synthetic 640×480 local image (see `fixtureImage.ts`) as the
  * background of a Konva stage, fitted to the available workspace area with the
@@ -7,7 +7,7 @@
  * window/container size without mutating any geometry (viewport and decoded
  * image stay separate from the model — AGENTS.md invariant 2).
  *
- * Fit structure: a single Konva `Group` carries the fit transform
+ * View structure: a single Konva `Group` carries the current view transform
  * (x/y = fit offset, scaleX/scaleY = fit scale) and contains the background
  * image plus every shape at native image coordinates. Konva's own x/y are not
  * scaled by a node's own scale (only the parent `offset` attr is), so shapes
@@ -37,6 +37,21 @@
  * disabled exactly while `canUndo`/`canRedo` are false. No keyboard
  * shortcuts are added here. The normal scaffold `App` render path is
  * unchanged when the flag is absent.
+ *
+ * Slice C1 adds bounded, cursor-relative wheel zoom and a Fit button. The
+ * wheel listener (native, non-passive, on the canvas wrapper) applies
+ * `zoomAtPoint` with the existing domain transform: the image point under
+ * the cursor stays under the cursor while the scale changes, and the scale
+ * is clamped to `[0.25, 8]` times the current fit scale (bounds are local
+ * editor constants; the domain `zoomAtPoint`/`fitToView` are reused as is).
+ * The listener calls `event.preventDefault()` so the page never scrolls
+ * while the pointer is over the canvas. Fit recomputes `fitToView` from the
+ * wrapper's live measured dimensions (the same source as the initial fit and
+ * resize refits) and resets the transform to it. The zoom percentage shown in
+ * the status line is the current scale as a percentage of the fit scale
+ * (100% = fitted view). The view transform is transient viewport state only:
+ * it never enters the `BoundedHistory` model line, so zoom and Fit leave the
+ * document byte-identical. Panning remains out of scope for this slice.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -57,7 +72,7 @@ import {
 import { rectangleGeometryFromDrag } from './rectangleGeometry';
 import { createShape } from '../domain/commands';
 import { BoundedHistory } from '../domain/history';
-import { fitToView } from '../domain/transforms';
+import { fitToView, zoomAtPoint } from '../domain/transforms';
 import type { Vec2, ViewTransform } from '../domain/transforms';
 import type { AnnotationDocument, RectangleGeometry, RectangleNode } from '../domain/types';
 
@@ -65,6 +80,16 @@ import type { AnnotationDocument, RectangleGeometry, RectangleNode } from '../do
 const RECT_FILL = 'rgba(59, 130, 246, 0.35)';
 const RECT_STROKE = '#1d4ed8';
 const RECT_STROKE_WIDTH = 1.5;
+
+/** Per-notch wheel-zoom factor: deltaY -100 (one notch) multiplies the scale by this. */
+const WHEEL_ZOOM_STEP = 1.125;
+/**
+ * Wheel-zoom bounds as a factor of the current fit scale (1 = fitted view):
+ * the scale may not go below 25% nor above 800% of the fit scale. Local to
+ * the fixture editor; the domain helpers stay bound-free.
+ */
+const MIN_ZOOM_FACTOR = 0.25;
+const MAX_ZOOM_FACTOR = 8;
 
 /** Transient draft state while a left-button drag is in progress. */
 interface DraftState {
@@ -82,6 +107,10 @@ interface DraftState {
 function useFitViewport(containerRef: React.RefObject<HTMLDivElement | null>) {
   const [size, setSize] = useState<{ width: number; height: number } | null>(null);
   const [transform, setTransform] = useState<ViewTransform | null>(null);
+  // The scale the current wrapper dimensions would produce under
+  // `fitToView`. Wheel zoom bounds are expressed relative to it and the
+  // displayed percentage is the current scale over it (100% = fitted view).
+  const [fitScale, setFitScale] = useState<number | null>(null);
 
   useEffect(() => {
     const element = containerRef.current;
@@ -90,7 +119,9 @@ function useFitViewport(containerRef: React.RefObject<HTMLDivElement | null>) {
     const refit = (width: number, height: number) => {
       if (width <= 0 || height <= 0) return;
       setSize({ width, height });
-      setTransform(fitToView(FIXTURE_IMAGE_WIDTH, FIXTURE_IMAGE_HEIGHT, width, height));
+      const next = fitToView(FIXTURE_IMAGE_WIDTH, FIXTURE_IMAGE_HEIGHT, width, height);
+      setTransform(next);
+      setFitScale(next.scale);
     };
 
     const observer = new ResizeObserver((entries) => {
@@ -104,7 +135,11 @@ function useFitViewport(containerRef: React.RefObject<HTMLDivElement | null>) {
     return () => observer.disconnect();
   }, [containerRef]);
 
-  return { size, transform };
+  // Viewport-local setter for the wheel zoom / Fit (the transform is
+  // transient viewport state and never enters the model history).
+  const setView = setTransform;
+
+  return { size, transform, fitScale, setView };
 }
 
 /**
@@ -177,7 +212,7 @@ function FixtureRect(props: {
 
 function FixtureCanvasView() {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const { size, transform } = useFitViewport(containerRef);
+  const { size, transform, fitScale, setView } = useFitViewport(containerRef);
 
   // The decoded image is viewport-local adapter state: created once, never
   // written to the network. The document lives in the bounded history.
@@ -194,6 +229,7 @@ function FixtureCanvasView() {
   const transformRef = useRef(transform);
   const draftRef = useRef(draft);
   const historyRef = useRef(history);
+  const fitScaleRef = useRef(fitScale);
   useEffect(() => {
     toolRef.current = tool;
   }, [tool]);
@@ -206,8 +242,72 @@ function FixtureCanvasView() {
   useEffect(() => {
     historyRef.current = history;
   }, [history]);
+  useEffect(() => {
+    fitScaleRef.current = fitScale;
+  }, [fitScale]);
 
   const stageRef = useRef<Konva.Stage | null>(null);
+
+  // Fit restores the fitted view: `fitToView` over the wrapper's live
+  // measured dimensions (the same source as the initial fit and the
+  // ResizeObserver refits). Viewport state only — the document is untouched.
+  // Suppressed while a rectangle draft is in progress so the gesture's
+  // endpoints stay in one view transform.
+  const fitView = () => {
+    if (draftRef.current !== null) return;
+    const element = containerRef.current;
+    if (element === null) return;
+    const { clientWidth, clientHeight } = element;
+    if (clientWidth <= 0 || clientHeight <= 0) return;
+    setView(fitToView(FIXTURE_IMAGE_WIDTH, FIXTURE_IMAGE_HEIGHT, clientWidth, clientHeight));
+  };
+
+  // Cursor-relative wheel zoom (slice C1). Native non-passive listener on
+  // the canvas wrapper: React's onWheel is passive in some setups, and we
+  // must preventDefault to stop the page from scrolling over the canvas.
+  // The pointer position is stage-local CSS pixels (the same coordinate
+  // space as the transform); the image point under it stays under it while
+  // the scale changes (`zoomAtPoint`). The scale is clamped to
+  // [MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR] times the current fit scale. A
+  // no-op wheel (clamped back, or no usable transform yet) leaves the
+  // transform reference untouched so React does not re-render.
+  //
+  // Pointer math: the stage fills the wrapper's content box, so a
+  // stage-local point is the event's border-box position minus the
+  // wrapper's clientLeft/clientTop (border + padding offsets — not the
+  // boundingClientRect, which the page can shift).
+  //
+  // The setter is functional so rapid wheel events compose from the latest
+  // committed transform instead of stacking on a stale closure value.
+  //
+  // While a rectangle draft is in progress the view is frozen: both draft
+  // endpoints are recorded in the same view transform, so the committed
+  // geometry must be mapped with it (AGENTS.md invariant 2: stored
+  // coordinates are image pixels, viewport-independent). Wheel and Fit
+  // both no-op until the gesture ends.
+  useEffect(() => {
+    const element = containerRef.current;
+    if (element === null) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      if (draftRef.current !== null) return; // frozen during a draft
+      const borderBox = element.getBoundingClientRect();
+      const pointer: Vec2 = {
+        x: event.clientX - borderBox.left - element.clientLeft,
+        y: event.clientY - borderBox.top - element.clientTop,
+      };
+      setView((view: ViewTransform | null) => {
+        const fit = fitScaleRef.current;
+        if (view === null || fit === null) return view;
+        const raw = view.scale * Math.pow(WHEEL_ZOOM_STEP, -event.deltaY / 100);
+        const newScale = Math.min(Math.max(raw, MIN_ZOOM_FACTOR * fit), MAX_ZOOM_FACTOR * fit);
+        if (newScale === view.scale) return view;
+        return zoomAtPoint(view, newScale, pointer);
+      });
+    };
+    element.addEventListener('wheel', onWheel, { passive: false });
+    return () => element.removeEventListener('wheel', onWheel);
+  }, [containerRef, setView]);
 
   // Escape cancels an in-progress draft without touching the document.
   const hasDraft = draft !== null;
@@ -320,6 +420,14 @@ function FixtureCanvasView() {
         >
           Redo
         </button>
+        <button
+          type="button"
+          data-testid="view-fit"
+          className="tool"
+          onClick={fitView}
+        >
+          Fit
+        </button>
       </div>
       <div
         ref={containerRef}
@@ -374,6 +482,9 @@ function FixtureCanvasView() {
       </div>
       <p className="fixture-status" role="status" aria-live="polite">
         Fixture: {rectangles.length} rectangle(s) in the document.
+        {transform !== null && fitScale !== null
+          ? ` Zoom ${Math.round((transform.scale / fitScale) * 100)}%.`
+          : ''}
         {hasDraft ? ' Drag in progress (Escape cancels).' : ''}
       </p>
       {/* Dev-fixture-only, read-only model output for e2e assertions. */}
@@ -383,6 +494,23 @@ function FixtureCanvasView() {
         aria-hidden="true"
       >
         {JSON.stringify(document)}
+      </output>
+      {/* Dev-fixture-only, read-only viewport output (current view
+          transform + zoom%) so e2e tests can observe zoom/Fit without app
+          globals. Like the model output: hidden, DEV-gated, never shipped. */}
+      <output
+        data-testid="fixture-viewport"
+        className="fixture-model-output"
+        aria-hidden="true"
+      >
+        {transform !== null && fitScale !== null
+          ? JSON.stringify({
+              scale: transform.scale,
+              offsetX: transform.offsetX,
+              offsetY: transform.offsetY,
+              zoomPct: Math.round((transform.scale / fitScale) * 10000) / 100,
+            })
+          : ''}
       </output>
     </div>
   );

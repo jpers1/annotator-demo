@@ -203,6 +203,56 @@ After human approval and preflight, issue `work-orders/01-foundation.md` against
 - Explicitly not next: grouping/visibility (WO-03), persistence (WO-04),
   deployment (WO-05/06).
 
+## WO-02 update — slice C1 wheel zoom + Fit (executor, 2026-12-14)
+
+- Verified base SHA/date: `df7926c` (WO-02 B2, 2026-12-14) on
+  `feature/02-canvas-editor`; tree clean before this slice.
+- PR: same shared WO-02 draft PR #3 (`feature/02-canvas-editor` -> `main`),
+  draft, not merged. CI runs on push; status recorded in the PR run logs.
+- Acceptance IDs implemented and evidenced: wheel-zoom/fit portion of the
+  WO-02 canvas acceptance and the browser half of P0-02 (wheel zoom around
+  the cursor, Fit, stored geometry compared before/after; pan and resize
+  cases remain for later slices). Scope evidence: (1) `FixtureCanvas.tsx`
+  wheel handling — a native non-passive `wheel` listener on the canvas
+  wrapper calls `event.preventDefault()` (no page scroll over the canvas),
+  maps the pointer to stage-local CSS pixels (border-box position minus
+  the wrapper's `clientLeft`/`clientTop`), computes a bounded candidate
+  scale (per-notch `x1.125` from `deltaY/100`, clamped to 25%–800% of the
+  current fit scale — local editor constants) and applies the existing
+  domain `zoomAtPoint` through a functional `setView` setter so rapid wheel
+  events compose; the view transform stays out of the `BoundedHistory`
+  model line (invariant 4). (2) A Fit toolbar button
+  (`data-testid="view-fit"`) restoring `fitToView` over the wrapper's live
+  measured dimensions (same source as the initial fit/ResizeObserver
+  refits), and a zoom % in the fixture status line (current scale over fit
+  scale, 100% = fitted view). (3) Wheel and Fit are both suppressed while a
+  rectangle draft is in progress so the gesture's endpoints are mapped in
+  the same view (invariant 2). (4) A read-only, hidden, DEV-gated
+  `<output data-testid="fixture-viewport">` (scale/offsets/zoom%) so e2e
+  can observe the view without app globals. (5) One short Playwright
+  Chromium case (`frontend/e2e/zoom-fit.spec.ts`): initial fit at 100%
+  (independent fitToView math), one off-center `page.mouse.wheel` step with
+  polling (wheel does not await render) where `(cursor-offset)/scale`
+  before and after names the same image point (1 CSS px between the two
+  measurement chains), one stable stripe-center pixel check under the
+  observed zoomed transform, Fit restoring the initial fitted view, and a
+  byte-identical model output before/after. The existing transform unit
+  tests (`tests/domain/transforms.test.ts`: `zoomAtPoint` anchor
+  invariance, `fitToView` letterboxing) already cover the pure math; no new
+  unit tests were added in this slice.
+- Missing/failed/skipped/blocked evidence: select/pan tools (pan remains
+  explicitly out of scope for this slice), circle and polygon drawing,
+  selection, shape editing, keyboard shortcuts — NOT IMPLEMENTED (later
+  WO-02 slices). No backend or CI changes in this slice.
+- Approved deviations and risks: none. No new npm dependencies. Zoom bounds
+  (25%–800% of fit) and the 1.125 per-notch step are local fixture-editor
+  constants per scope guidance; the domain helpers stay bound-free and are
+  reused directly.
+- Next: WO-02 slices — Select tool + topmost hit/drag, pan tool, Circle and
+  Polygon tools, selection highlight.
+- Explicitly not next: grouping/visibility (WO-03), persistence (WO-04),
+  deployment (WO-05/06).
+
 ## Update template
 
 - Verified main SHA/date:
