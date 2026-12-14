@@ -309,3 +309,46 @@ After human approval and preflight, issue `work-orders/01-foundation.md` against
   tools, selection highlight.
 - Explicitly not next: grouping/visibility (WO-03), persistence (WO-04),
   deployment (WO-05/06).
+
+## WO-02 update — slice D Circle draw tool (executor, 2026-12-14)
+
+- Verified base SHA/date: `598e6a3` (WO-02 C2, 2026-12-14) on
+  `feature/02-canvas-editor`; tree clean before this slice.
+- PR: same shared WO-02 draft PR #3 (`feature/02-canvas-editor` -> `main`),
+  draft, not merged. CI runs on push; status recorded in the PR run logs.
+- Acceptance IDs implemented and evidenced: circle portion of the WO-02
+  canvas acceptance and P0-02/03 for circles. Scope evidence: (1) pure
+  `circleGeometryFromDrag` (`frontend/src/editor/circleGeometry.ts`) maps the
+  drag start to the image-space center (`screenToImage` + `clampToImage`) and
+  the clamped radial distance to the drag endpoint to the radius, clamped to
+  the nearest image edge (DATA_MODEL.md: cx±radius within [0,W], cy±radius
+  within [0,H], radius >= 1 image pixel) — 7 focused Vitest cases
+  (`frontend/tests/editor/circleGeometry.test.ts`) with explicit transforms
+  and hand-computed expected geometry (clamped and unclamped radii,
+  direction independence, sub-pixel rejection, image-corner drag). (2)
+  `FixtureCanvas.tsx` adds a `circle` tool to the `Tool` union, a Circle
+  toolbar button beside Rectangle (`data-testid="tool-circle"`), reuses the
+  existing left-drag draft path (start = center, end = radial point) and the
+  transformed Konva group: transient dashed preview, Escape cancels, one
+  `createShape` + one `BoundedHistory` entry on pointer up; committed circles
+  render in the shared document order with rectangles (both from the same
+  filtered `document.nodes` order), translucent green fill + outline.
+  Rectangle, Pan, Zoom and Fit behavior is unchanged (all five pre-existing
+  Chromium tests + the new one pass). (3) One short Playwright Chromium case
+  (`frontend/e2e/circle-draw.spec.ts`, helpers copied from the rectangle
+  spec): a real pointer drag with the Circle tool commits exactly one circle
+  whose independently expected center (200,150) and radius (10·√34) match
+  within 1 image pixel (name/id/bounds checked via the hidden read-only
+  fixture model output), then a second draft is cancelled with Escape and the
+  document stays byte-identical.
+- Missing/failed/skipped/blocked evidence: select tool + topmost hit/drag,
+  polygon drawing, selection, shape editing, keyboard shortcuts — NOT
+  IMPLEMENTED (later WO-02 slices). No backend or CI changes in this slice.
+- Approved deviations and risks: none. No new npm dependencies. Radius is
+  clamped (not rejected) to the nearest image edge; sub-1-image-pixel
+  radii are rejected (document untouched), matching DATA_MODEL.md
+  "final command clamps an operation if straightforward".
+- Next: WO-02 slices — Select tool + topmost hit/drag, Polygon tool,
+  selection highlight.
+- Explicitly not next: grouping/visibility (WO-03), persistence (WO-04),
+  deployment (WO-05/06).

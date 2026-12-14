@@ -31,6 +31,15 @@
  * can assert on the model output. It is DEV-gated with the fixture and never
  * shipped in production builds.
  *
+ * Slice D adds a Circle tool beside Rectangle, reusing the same
+ * left-drag draft path: the drag start maps to the image-space center and
+ * the radial distance from it (to the clamped drag endpoint) is the radius,
+ * clamped so the whole circle stays within the image and at least 1 image
+ * pixel (otherwise the draft is rejected, document untouched). Same rules
+ * as Rectangle: transient dashed preview, Escape cancels, one
+ * `createShape` + one `BoundedHistory` entry on pointer up. Committed
+ * circles render in the shared document order (mixed with rectangles).
+ *
  * Slice B2 adds Undo and Redo buttons bound to the same `BoundedHistory`
  * line: `line.undo()`/`line.redo()` return the restored snapshot, which is
  * mirrored into React state (same pattern as `commit`), and the buttons are
@@ -68,6 +77,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Circle as KonvaCircle,
   Group,
   Image,
   Layer,
@@ -82,17 +92,28 @@ import {
   createFixtureDocument,
   isFixtureRequested,
 } from './fixtureImage';
+import { circleGeometryFromDrag } from './circleGeometry';
 import { rectangleGeometryFromDrag } from './rectangleGeometry';
 import { createShape } from '../domain/commands';
 import { BoundedHistory } from '../domain/history';
 import { fitToView, zoomAtPoint } from '../domain/transforms';
 import type { Vec2, ViewTransform } from '../domain/transforms';
-import type { AnnotationDocument, RectangleGeometry, RectangleNode } from '../domain/types';
+import type {
+  AnnotationDocument,
+  CircleGeometry,
+  CircleNode,
+  RectangleGeometry,
+  RectangleNode,
+} from '../domain/types';
 
 /** Committed rectangle style: translucent fill + visible outline. */
 const RECT_FILL = 'rgba(59, 130, 246, 0.35)';
 const RECT_STROKE = '#1d4ed8';
 const RECT_STROKE_WIDTH = 1.5;
+/** Committed circle style: translucent fill + visible outline. */
+const CIRCLE_FILL = 'rgba(16, 185, 129, 0.35)';
+const CIRCLE_STROKE = '#047857';
+const CIRCLE_STROKE_WIDTH = 1.5;
 
 /** Per-notch wheel-zoom factor: deltaY -100 (one notch) multiplies the scale by this. */
 const WHEEL_ZOOM_STEP = 1.125;
@@ -106,7 +127,7 @@ const MAX_ZOOM_FACTOR = 8;
 
 /** Active tool: the persistent toolbar selection. The pan tool makes every
  *  left-button drag a pan gesture; select is passive (WO-02 later slices). */
-type Tool = 'select' | 'rectangle' | 'pan';
+type Tool = 'select' | 'rectangle' | 'circle' | 'pan';
 
 /** Transient draft state while a left-button drag is in progress. */
 interface DraftState {
@@ -204,6 +225,15 @@ function nextRectangleName(document: AnnotationDocument): string {
   return count === 0 ? 'Rectangle' : `Rectangle ${count + 1}`;
 }
 
+/** Name of the next shape the Circle tool appends ("Circle", "Circle 2", ...). */
+function nextCircleName(document: AnnotationDocument): string {
+  let count = 0;
+  for (const node of document.nodes) {
+    if (node.kind === 'circle') count += 1;
+  }
+  return count === 0 ? 'Circle' : `Circle ${count + 1}`;
+}
+
 /**
  * Stage-local (CSS px) pointer position computed directly from a native
  * MouseEvent's clientX/clientY. Unlike `stage.getPointerPosition()` (which
@@ -233,6 +263,28 @@ function FixtureRect(props: {
       y={geometry.y}
       width={geometry.width}
       height={geometry.height}
+      fill={fill}
+      stroke={stroke}
+      strokeWidth={strokeWidth}
+      dash={dash}
+    />
+  );
+}
+
+/** One circle in native image coordinates (child of the fitted group). */
+function FixtureCircle(props: {
+  geometry: CircleGeometry;
+  fill: string;
+  stroke: string;
+  strokeWidth: number;
+  dash?: number[];
+}) {
+  const { geometry, fill, stroke, strokeWidth, dash } = props;
+  return (
+    <KonvaCircle
+      x={geometry.cx}
+      y={geometry.cy}
+      radius={geometry.radius}
       fill={fill}
       stroke={stroke}
       strokeWidth={strokeWidth}
@@ -414,7 +466,7 @@ function FixtureCanvasView() {
       setPan({ start: position, delta: { x: 0, y: 0 } });
       return;
     }
-    if (toolNow !== 'rectangle') return;
+    if (toolNow !== 'rectangle' && toolNow !== 'circle') return;
     const position = eventPointerPosition(evt.evt, stageEl);
     setDraft({ start: position, current: position });
   };
@@ -459,21 +511,41 @@ function FixtureCanvasView() {
     setDraft(null);
     if (stageEl === null || current === null || view === null || evt === undefined) return;
     const endPosition = eventPointerPosition(evt.evt, stageEl);
-    const result = rectangleGeometryFromDrag(
-      current.start,
-      endPosition,
-      view,
-      FIXTURE_IMAGE_WIDTH,
-      FIXTURE_IMAGE_HEIGHT,
-    );
+    // The draft was started by exactly one drawing tool (tool switching
+    // cancels any running draft), so the active tool is the draft's tool.
+    const isCircle = toolRef.current === 'circle';
+    const result = isCircle
+      ? circleGeometryFromDrag(
+          current.start,
+          endPosition,
+          view,
+          FIXTURE_IMAGE_WIDTH,
+          FIXTURE_IMAGE_HEIGHT,
+        )
+      : rectangleGeometryFromDrag(
+          current.start,
+          endPosition,
+          view,
+          FIXTURE_IMAGE_WIDTH,
+          FIXTURE_IMAGE_HEIGHT,
+        );
     if (result.kind !== 'ready') return; // undersize: document stays untouched
     const history = historyRef.current;
     if (history === null) return;
-    const created = createShape(history.present, {
-      kind: 'rectangle',
-      geometry: result.geometry,
-      name: nextRectangleName(history.present),
-    });
+    const created = createShape(
+      history.present,
+      isCircle
+        ? {
+            kind: 'circle',
+            geometry: result.geometry,
+            name: nextCircleName(history.present),
+          }
+        : {
+            kind: 'rectangle',
+            geometry: result.geometry,
+            name: nextRectangleName(history.present),
+          },
+    );
     if (created.ok) {
       // One completed gesture = exactly one history entry; the hook's
       // `commit` also mirrors the new present (and thus the undo/redo
@@ -518,19 +590,31 @@ function FixtureCanvasView() {
   const rectangles = document.nodes.filter(
     (node): node is RectangleNode => node.kind === 'rectangle' && node.visible,
   );
+  const circles = document.nodes.filter(
+    (node): node is CircleNode => node.kind === 'circle' && node.visible,
+  );
 
-  const draftGeometry =
+  // The draft preview and the commit use the same pure mapping, selected by
+  // the active drawing tool (tool switching cancels any running draft).
+  const draftResult =
     draft !== null && transform !== null
-      ? rectangleGeometryFromDrag(
-          draft.start,
-          draft.current,
-          transform,
-          FIXTURE_IMAGE_WIDTH,
-          FIXTURE_IMAGE_HEIGHT,
-        )
+      ? tool === 'circle'
+        ? circleGeometryFromDrag(
+            draft.start,
+            draft.current,
+            transform,
+            FIXTURE_IMAGE_WIDTH,
+            FIXTURE_IMAGE_HEIGHT,
+          )
+        : rectangleGeometryFromDrag(
+            draft.start,
+            draft.current,
+            transform,
+            FIXTURE_IMAGE_WIDTH,
+            FIXTURE_IMAGE_HEIGHT,
+          )
       : null;
-  const draftRect =
-    draftGeometry !== null && draftGeometry.kind === 'ready' ? draftGeometry.geometry : null;
+  const draftGeometry = draftResult !== null && draftResult.kind === 'ready' ? draftResult.geometry : null;
 
   return (
     <div className="fixture-canvas-wrap">
@@ -543,6 +627,19 @@ function FixtureCanvasView() {
           onClick={() => setTool(tool === 'rectangle' ? 'select' : 'rectangle')}
         >
           Rectangle
+        </button>
+        <button
+          type="button"
+          data-testid="tool-circle"
+          className={tool === 'circle' ? 'tool active' : 'tool'}
+          aria-pressed={tool === 'circle'}
+          onClick={() => {
+            // Switching the persistent tool drops any running gesture.
+            cancelDraft();
+            setTool(tool === 'circle' ? 'select' : 'circle');
+          }}
+        >
+          Circle
         </button>
         <button
           type="button"
@@ -608,26 +705,47 @@ function FixtureCanvasView() {
                 coordinates, positioned/scaled by the fit transform. */}
             <Group x={transform.offsetX} y={transform.offsetY} scaleX={transform.scale} scaleY={transform.scale}>
               <Image image={fixture} width={FIXTURE_IMAGE_WIDTH} height={FIXTURE_IMAGE_HEIGHT} />
-              {/* Committed rectangles in document order (earlier = underneath). */}
-              {rectangles.map((rect) => (
-                <FixtureRect
-                  key={rect.id}
-                  geometry={rect.geometry}
-                  fill={RECT_FILL}
-                  stroke={RECT_STROKE}
-                  strokeWidth={RECT_STROKE_WIDTH}
-                />
-              ))}
-              {/* Transient draft preview (never committed). */}
-              {draftRect !== null && (
-                <FixtureRect
-                  geometry={draftRect}
-                  fill={RECT_FILL}
-                  stroke={RECT_STROKE}
-                  strokeWidth={RECT_STROKE_WIDTH}
-                  dash={[6, 4]}
-                />
+              {/* Committed shapes in shared document order (earlier =
+                  underneath): rectangles and circles are both rendered from
+                  the same filtered `document.nodes` order. */}
+              {document.nodes.map((node) =>
+                node.kind === 'rectangle' && node.visible ? (
+                  <FixtureRect
+                    key={node.id}
+                    geometry={node.geometry}
+                    fill={RECT_FILL}
+                    stroke={RECT_STROKE}
+                    strokeWidth={RECT_STROKE_WIDTH}
+                  />
+                ) : node.kind === 'circle' && node.visible ? (
+                  <FixtureCircle
+                    key={node.id}
+                    geometry={node.geometry}
+                    fill={CIRCLE_FILL}
+                    stroke={CIRCLE_STROKE}
+                    strokeWidth={CIRCLE_STROKE_WIDTH}
+                  />
+                ) : null,
               )}
+              {/* Transient draft preview (never committed). */}
+              {draftGeometry !== null &&
+                (tool === 'circle' ? (
+                  <FixtureCircle
+                    geometry={draftGeometry as CircleGeometry}
+                    fill={CIRCLE_FILL}
+                    stroke={CIRCLE_STROKE}
+                    strokeWidth={CIRCLE_STROKE_WIDTH}
+                    dash={[6, 4]}
+                  />
+                ) : (
+                  <FixtureRect
+                    geometry={draftGeometry as RectangleGeometry}
+                    fill={RECT_FILL}
+                    stroke={RECT_STROKE}
+                    strokeWidth={RECT_STROKE_WIDTH}
+                    dash={[6, 4]}
+                  />
+                ))}
             </Group>
           </Layer>
         </Stage>
@@ -636,7 +754,7 @@ function FixtureCanvasView() {
         )}
       </div>
       <p className="fixture-status" role="status" aria-live="polite">
-        Fixture: {rectangles.length} rectangle(s) in the document.
+        Fixture: {rectangles.length} rectangle(s), {circles.length} circle(s) in the document.
         {transform !== null && fitScale !== null
           ? ` Zoom ${Math.round((transform.scale / fitScale) * 100)}%.`
           : ''}
