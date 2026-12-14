@@ -97,6 +97,11 @@ body {
   color: #ffffff;
 }
 
+.fixture-toolbar .tool:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .fixture-status {
   margin: 0;
   font-size: 12px;

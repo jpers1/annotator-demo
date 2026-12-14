@@ -1,5 +1,5 @@
 /**
- * WO-02 B1 — Rectangle tool e2e test (Chromium, dev `?fixture=1` only).
+ * WO-02 B1/B2 — Rectangle tool e2e tests (Chromium, dev `?fixture=1` only).
  *
  * One test drives the real pointer path end to end and checks the committed
  * model output (the read-only dev-fixture `<output data-testid="fixture-model">`
@@ -11,6 +11,11 @@
  *   2. Escape during a second drag -> the document stays untouched and the
  *      draft preview is gone;
  *   3. an in-image click (zero area) -> the document stays untouched.
+ *
+ * A second, short test drives the B2 Undo/Redo buttons through the same
+ * helpers: two drawn rectangles, one Undo (only the first rectangle remains),
+ * Redo (the exact document is restored), then Undo plus a new draw
+ * (the redo tail is invalidated — Redo disabled, second rectangle gone).
  *
  * All expected screen coordinates are recomputed by the test from the
  * measured stage size using the same fitToView math the app uses
@@ -84,6 +89,33 @@ function toViewport(
   const offsetX = (stage.w - IMAGE_WIDTH * scale) / 2;
   const offsetY = (stage.h - IMAGE_HEIGHT * scale) / 2;
   return { x: p.x * scale + offsetX + stage.boxX, y: p.y * scale + offsetY + stage.boxY };
+}
+
+/**
+ * Draw one committed rectangle by left-button dragging from `from` to `to`
+ * (image-space endpoints) with real pointer input. The Rectangle tool must
+ * already be active; `expectedNodes` is the committed node count after the
+ * drag (asserted before returning).
+ */
+async function dragRectangle(
+  page: import('@playwright/test').Page,
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+  expectedNodes: number,
+): Promise<void> {
+  const s = await readStage(page);
+  const down = toViewport(s, from);
+  const up = toViewport(s, to);
+  await page.mouse.move(down.x, down.y);
+  await page.mouse.down();
+  await page.mouse.move(up.x, up.y, { steps: 5 });
+  await page.mouse.up();
+  // The committed shape must be in the model output by the expected count.
+  await expect
+    .poll(async () => {
+      const m = await readModel(page);
+      return m === null ? 0 : m.nodes.length;
+    }, { message: `committed node count after the drag` }).toBe(expectedNodes);
 }
 
 test('rectangle tool: reverse drag commits one bounded rectangle; Escape and in-image click leave the document untouched', async ({
@@ -194,4 +226,94 @@ test('rectangle tool: reverse drag commits one bounded rectangle; Escape and in-
   const afterClick = await readModel(page);
   expect(afterClick?.nodes).toHaveLength(1);
   expect(afterClick?.nodes[0]).toEqual(node);
+});
+
+test('rectangle tool: Undo/Redo buttons restore and invalidate the redo tail', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/?fixture=1');
+
+  const canvas = page.locator('div.fixture-canvas canvas');
+  await canvas.waitFor({ state: 'visible', timeout: 15_000 });
+  expect(await readStage(page)).not.toBeNull();
+
+  const undoBtn = page.getByTestId('history-undo');
+  const redoBtn = page.getByTestId('history-redo');
+  // Initial document is empty: no edits on the line yet.
+  await expect(undoBtn).toBeDisabled();
+  await expect(redoBtn).toBeDisabled();
+
+  // Enable the Rectangle tool and draw two rectangles at known positions.
+  await page.getByTestId('tool-rectangle').click();
+
+  const first = { x: 40, y: 40, width: 100, height: 80 };
+  const second = { x: 300, y: 260, width: 120, height: 90 };
+  await dragRectangle(page, { x: 40 + first.width, y: 40 + first.height }, { x: 40, y: 40 }, 1);
+  await dragRectangle(page, { x: 300 + second.width, y: 260 + second.height }, { x: 300, y: 260 }, 2);
+
+  const afterTwo = (await readModel(page)) as ModelExport;
+  expect(afterTwo.nodes).toHaveLength(2);
+  const [firstNode, secondNode] = afterTwo.nodes;
+  expect(firstNode?.name).toBe('Rectangle');
+  expect(secondNode?.name).toBe('Rectangle 2');
+  for (const [g, exp] of [
+    [firstNode?.geometry, first],
+    [secondNode?.geometry, second],
+  ] as Array<[ModelExport['nodes'][number]['geometry'], typeof first]>) {
+    expect(g).toBeDefined();
+    expect(Math.abs((g as { x: number }).x - exp.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs((g as { y: number }).y - exp.y)).toBeLessThanOrEqual(1);
+    expect(Math.abs((g as { width: number }).width - exp.width)).toBeLessThanOrEqual(1);
+    expect(Math.abs((g as { height: number }).height - exp.height)).toBeLessThanOrEqual(1);
+  }
+
+  // Undo once: only the first rectangle remains.
+  await undoBtn.click();
+  const afterUndo = await readModel(page);
+  expect(afterUndo?.nodes).toHaveLength(1);
+  expect(afterUndo?.nodes[0]).toEqual(firstNode);
+  // The first edit is still on the past: both Undo and Redo stay enabled.
+  await expect(undoBtn).toBeEnabled();
+  await expect(redoBtn).toBeEnabled();
+
+  // Redo: the exact document is restored (both nodes byte-identical).
+  await redoBtn.click();
+  const afterRedo = await readModel(page);
+  expect(afterRedo?.nodes).toHaveLength(2);
+  expect(afterRedo?.nodes[0]).toEqual(firstNode);
+  expect(afterRedo?.nodes[1]).toEqual(secondNode);
+  expect(afterRedo?.nodes).toEqual(afterTwo.nodes);
+  // Back at the end of the line: both edits undoable, redo tail empty.
+  await expect(undoBtn).toBeEnabled();
+  await expect(redoBtn).toBeDisabled();
+
+  // Undo again, then draw a new rectangle: the redo tail is cleared.
+  await undoBtn.click();
+  const afterSecondUndo = await readModel(page);
+  expect(afterSecondUndo?.nodes).toHaveLength(1);
+  expect(afterSecondUndo?.nodes[0]).toEqual(firstNode);
+  await expect(undoBtn).toBeEnabled();
+  await expect(redoBtn).toBeEnabled();
+
+  const third = { x: 20, y: 360, width: 60, height: 40 };
+  await dragRectangle(page, { x: 20 + third.width, y: 360 + third.height }, { x: 20, y: 360 }, 2);
+
+  const afterNewDraw = (await readModel(page)) as ModelExport;
+  expect(afterNewDraw.nodes).toHaveLength(2);
+  expect(afterNewDraw.nodes[0]).toEqual(firstNode);
+  expect(afterNewDraw.nodes[1]?.name).toBe('Rectangle 2');
+  for (const [g, exp] of [
+    [afterNewDraw.nodes[1]?.geometry, third],
+  ] as Array<[ModelExport['nodes'][number]['geometry'], typeof third]>) {
+    expect(g).toBeDefined();
+    expect(Math.abs((g as { x: number }).x - exp.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs((g as { y: number }).y - exp.y)).toBeLessThanOrEqual(1);
+    expect(Math.abs((g as { width: number }).width - exp.width)).toBeLessThanOrEqual(1);
+    expect(Math.abs((g as { height: number }).height - exp.height)).toBeLessThanOrEqual(1);
+  }
+  // The undone second rectangle is gone, the redo tail is invalidated, and
+  // both new edits (first + new) are still undoable.
+  await expect(undoBtn).toBeEnabled();
+  await expect(redoBtn).toBeDisabled();
 });

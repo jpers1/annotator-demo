@@ -163,6 +163,46 @@ After human approval and preflight, issue `work-orders/01-foundation.md` against
 - Explicitly not next: grouping/visibility (WO-03), persistence (WO-04),
   deployment (WO-05/06).
 
+## WO-02 update — slice B2 Undo/Redo buttons (executor, 2026-12-14)
+
+- Verified base SHA/date: `2db3168` (WO-02 B1, 2026-12-14) on
+  `feature/02-canvas-editor`; tree clean before this slice.
+- PR: same shared WO-02 draft PR #3 (`feature/02-canvas-editor` -> `main`),
+  draft, not merged. CI runs on push; status recorded in the PR run logs.
+- Acceptance IDs implemented and evidenced: undo/redo portion of the WO-02
+  canvas acceptance for the rectangle tool (one gesture = one history step,
+  model-command history, no transient viewport state). Scope evidence:
+  (1) `useFixtureHistory` in `frontend/src/editor/FixtureCanvas.tsx` now
+  exposes `undo`/`redo` (call `line.undo()`/`line.redo()` on the existing
+  `BoundedHistory` and mirror the returned snapshot into React state — same
+  pattern as `commit`, no new history implementation) plus `canUndo`/
+  `canRedo`; the Rectangle-tool commit path re-syncs the mirrored present so
+  the button disabled states stay correct after a draw. (2) Two toolbar
+  buttons `Undo`/`Redo` (`data-testid="history-undo"`/`"history-redo"`) with
+  `disabled` bound to `canUndo`/`canRedo` and a muted disabled style in
+  `index.css`. No keyboard shortcuts were added (out of scope here). (3) One
+  short Playwright Chromium test added to the existing
+  `frontend/e2e/rectangle-draw.spec.ts`, reusing its coordinate/model helpers
+  (measured stage box + fitToView math + the hidden read-only
+  `data-testid="fixture-model"` output): draws two rectangles (reverse
+  drags at known image coordinates, within 1 image px), asserts Undo once
+  leaves exactly the first rectangle (byte-identical node), Redo restores
+  the exact two-node document, then a second Undo plus a new draw leaves the
+  document with the first rectangle + the new rectangle, the undone second
+  rectangle gone, and Redo disabled (redo tail invalidated). Button
+  enabled/disabled state asserted at each step. No new unit tests: the
+  `BoundedHistory` undo/redo semantics (including redo invalidation) are
+  already covered by the existing domain history tests, and this slice adds
+  no new pure domain logic.
+- Missing/failed/skipped/blocked evidence: select/pan/zoom tools, circle and
+  polygon drawing, selection, shape editing, keyboard shortcuts — NOT
+  IMPLEMENTED (later WO-02 slices). No backend or CI changes in this slice.
+- Approved deviations and risks: none. No new npm dependencies.
+- Next: WO-02 slices — Select tool + topmost hit/drag, Circle and Polygon
+  tools, zoom/pan/fit, selection highlight.
+- Explicitly not next: grouping/visibility (WO-03), persistence (WO-04),
+  deployment (WO-05/06).
+
 ## Update template
 
 - Verified main SHA/date:

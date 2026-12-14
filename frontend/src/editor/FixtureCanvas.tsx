@@ -31,9 +31,12 @@
  * can assert on the model output. It is DEV-gated with the fixture and never
  * shipped in production builds.
  *
- * Zoom, pan, selection, other shapes, editing and the undo UI are later
- * slices. The normal scaffold `App` render path is unchanged when the flag
- * is absent.
+ * Slice B2 adds Undo and Redo buttons bound to the same `BoundedHistory`
+ * line: `line.undo()`/`line.redo()` return the restored snapshot, which is
+ * mirrored into React state (same pattern as `commit`), and the buttons are
+ * disabled exactly while `canUndo`/`canRedo` are false. No keyboard
+ * shortcuts are added here. The normal scaffold `App` render path is
+ * unchanged when the flag is absent.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -119,7 +122,18 @@ function useFixtureHistory(initial: AnnotationDocument) {
     if (added) setPresent(line.getPresent());
     return added;
   };
-  return { present, commit };
+  const undo = () => {
+    const restored = line.undo();
+    if (restored !== null) setPresent(restored);
+  };
+  const redo = () => {
+    const restored = line.redo();
+    if (restored !== null) setPresent(restored);
+  };
+  // `canUndo`/`canRedo` are read on every render (a state change always
+  // triggers one); clicking a button that can no longer act is a no-op, so
+  // the button's `disabled` state only needs to track renders.
+  return { present, commit, undo, redo, canUndo: line.canUndo(), canRedo: line.canRedo() };
 }
 
 /** Name of the next shape the Rectangle tool appends ("Rectangle", "Rectangle 2", ...). */
@@ -238,16 +252,18 @@ function FixtureCanvasView() {
       FIXTURE_IMAGE_HEIGHT,
     );
     if (result.kind !== 'ready') return; // undersize: document stays untouched
-    const line = historyRef.current;
-    if (line === null) return;
-    const created = createShape(line.present, {
+    const history = historyRef.current;
+    if (history === null) return;
+    const created = createShape(history.present, {
       kind: 'rectangle',
       geometry: result.geometry,
-      name: nextRectangleName(line.present),
+      name: nextRectangleName(history.present),
     });
     if (created.ok) {
-      // One completed gesture = exactly one history entry.
-      line.commit(created.document);
+      // One completed gesture = exactly one history entry; the hook's
+      // `commit` also mirrors the new present (and thus the undo/redo
+      // disabled states) into React state.
+      history.commit(created.document);
     }
     // If the command fails (cannot happen for the pure gesture geometry:
     // bounded, normalized, >= 1 px), the document stays untouched.
@@ -285,6 +301,24 @@ function FixtureCanvasView() {
           }}
         >
           Rectangle
+        </button>
+        <button
+          type="button"
+          data-testid="history-undo"
+          className="tool"
+          disabled={!history.canUndo}
+          onClick={history.undo}
+        >
+          Undo
+        </button>
+        <button
+          type="button"
+          data-testid="history-redo"
+          className="tool"
+          disabled={!history.canRedo}
+          onClick={history.redo}
+        >
+          Redo
         </button>
       </div>
       <div
