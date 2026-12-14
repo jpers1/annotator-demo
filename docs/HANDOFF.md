@@ -463,3 +463,52 @@ After human approval and preflight, issue `work-orders/01-foundation.md` against
   (desktop 1280x800 screenshot).
 - Explicitly not next: grouping/visibility (WO-03), persistence (WO-04),
   deployment (WO-05/06).
+
+## WO-02 update — slice G Move selected shape (executor, 2026-12-14)
+
+- Verified base SHA/date: `aff7acb` (WO-02 F, 2026-12-14) on
+  `feature/02-canvas-editor`; tree clean before this slice.
+- PR: same shared WO-02 draft PR #3 (`feature/02-canvas-editor` -> `main`),
+  draft, not merged. CI runs on push; status recorded in the PR run logs.
+- Acceptance IDs implemented and evidenced: move portion of the WO-02 canvas
+  acceptance ("move each" / single-shape dragging for all types) and the
+  browser half of P0-05/06 (move each shape; one gesture = one history step;
+  invalid edits reverted with status). Scope evidence: (1) `FixtureCanvas.tsx`
+  (slice G) enables Konva's native `draggable` on the SINGLE selected
+  committed shape only, in Select mode and only when pan is not armed (the
+  Pan tool or held Space keep priority and never start a shape drag). The
+  transient drag is Konva's own node position (no new gesture framework);
+  nothing commits during the drag. On `dragend` the image-space translation is
+  the dragged node's LOCAL x/y minus the authoritative model position for the
+  kind (rect `{x,y}`, circle `{x:cx,y:cy}`, polygon origin `{0,0}` with
+  absolute points) — a plain image-space translation correct at any zoom
+  because the viewport transform sits on the parent fitted `Group`. The
+  renderer position is restored explicitly to that authoritative model
+  position (a plain Konva `position`) before committing, so the model — not the
+  transient node — is the source of truth (invariant 1). A single existing
+  `moveShape` runs on the present document and, only when valid, is committed
+  once through the existing `BoundedHistory` (one gesture = one history step,
+  invariant 4); a rejected move (the shape would leave the image) is NOT
+  committed — the document stays byte-identical and a short auto-clearing
+  status is shown. No resize and no new tooling were added. (2) One focused
+  Playwright Chromium case (`frontend/e2e/select-move.spec.ts`, helpers
+  self-contained like the other draw specs): commits a rectangle, a circle and
+  a polygon at known positions, zooms the view to a non-1 scale via the wheel
+  (the view is read from the read-only dev viewport output), then for each kind
+  selects the single shape (real pointer click) and moves it by a real
+  left-button drag, asserting the committed geometry equals the independently
+  expected image-space translation (delta / current scale) within 1 image
+  pixel (rect x/y, circle cx/cy + radius, every polygon vertex). The three
+  moves add exactly three undo entries: three Undos restore the pre-move
+  byte-identical document and one Redo restores the first move only. A
+  rejected move (circle center dragged to image x=620 so cx+r > 640) leaves the
+  document byte-identical and shows a short status.
+- Missing/failed/skipped/blocked evidence: shape RESIZE (rect/circle handles),
+  keyboard shortcuts, Shift multi-selection, tree access to a lower overlapping
+  shape, desktop 1280x800 selection screenshot — NOT IMPLEMENTED (later WO-02
+  slices). No backend or CI changes in this slice.
+- Approved deviations and risks: none. No new npm dependencies.
+- Next: WO-02 slices — shape editing (resize), final visual evidence (desktop
+  1280x800 screenshot).
+- Explicitly not next: grouping/visibility (WO-03), persistence (WO-04),
+  deployment (WO-05/06).

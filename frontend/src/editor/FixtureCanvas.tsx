@@ -114,6 +114,25 @@
  * Draft previews (rectangle/circle drag and polygon clicks) are rendered
  * with `listening={false}` so they are never hit-testable and never
  * receive or forward pointer events.
+ *
+ * Slice G adds moving the selected shape in Select mode. In Select mode a
+ * committed shape that is the current selection is draggable with Konva's
+ * native `draggable` (disabled whenever the Pan tool or held Space is
+ * active, so pan keeps priority). The transient drag is Konva's own node
+ * position; nothing commits during the drag. Because the viewport transform
+ * sits on the parent fitted group, the shape's own x/y are its local
+ * image-space position, so on drag end the image-space translation is the
+ * dragged node's local position minus the authoritative model position —
+ * exactly the expected translation, independent of the current zoom
+ * (invariant 2).
+ * The renderer position is then restored explicitly (rect x/y = top-left,
+ * circle cx/cy = center, polygon = origin 0,0 with absolute points), a
+ * single `moveShape` runs on the present document and, only when the
+ * result is valid, is committed once through the existing `BoundedHistory`
+ * (one gesture = one history step). A rejected move (e.g. the shape would
+ * leave the image) is NOT committed: the document stays byte-identical,
+ * the renderer is restored to the model and a short status is shown. No
+ * resize or new gesture framework is added.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -136,7 +155,7 @@ import {
 import { circleGeometryFromDrag } from './circleGeometry';
 import { polygonAppendClick, polygonClickToImage } from './polygonGeometry';
 import { rectangleGeometryFromDrag } from './rectangleGeometry';
-import { createShape } from '../domain/commands';
+import { createShape, moveShape } from '../domain/commands';
 import { BoundedHistory } from '../domain/history';
 import { fitToView, zoomAtPoint } from '../domain/transforms';
 import type { Vec2, ViewTransform } from '../domain/transforms';
@@ -357,8 +376,14 @@ function FixtureRect(props: {
   /** Draft previews never participate in hit testing (slice F). */
   listening?: boolean;
   dash?: number[];
+  /** Slice G: when the shape is the selected one (Select mode, pan not
+   *  armed), Konva's native drag provides the transient move preview. */
+  draggable?: boolean;
+  /** Slice G: committed exactly once on the drag's pointer-up. */
+  onDragEnd?: (evt: Konva.KonvaEventObject<DragEvent>) => void;
 }) {
-  const { geometry, id, fill, stroke, strokeWidth, selected, listening, dash } = props;
+  const { geometry, id, fill, stroke, strokeWidth, selected, listening, dash, draggable, onDragEnd } =
+    props;
   return (
     <>
       <KonvaRect
@@ -372,6 +397,8 @@ function FixtureRect(props: {
         strokeWidth={strokeWidth}
         dash={dash}
         listening={listening}
+        draggable={draggable}
+        onDragEnd={onDragEnd}
       />
       {selected ? (
         <KonvaRect
@@ -398,8 +425,14 @@ function FixtureCircle(props: {
   selected?: boolean;
   listening?: boolean;
   dash?: number[];
+  /** Slice G: when the shape is the selected one (Select mode, pan not
+   *  armed), Konva's native drag provides the transient move preview. */
+  draggable?: boolean;
+  /** Slice G: committed exactly once on the drag's pointer-up. */
+  onDragEnd?: (evt: Konva.KonvaEventObject<DragEvent>) => void;
 }) {
-  const { geometry, id, fill, stroke, strokeWidth, selected, listening, dash } = props;
+  const { geometry, id, fill, stroke, strokeWidth, selected, listening, dash, draggable, onDragEnd } =
+    props;
   return (
     <>
       <KonvaCircle
@@ -412,6 +445,8 @@ function FixtureCircle(props: {
         strokeWidth={strokeWidth}
         dash={dash}
         listening={listening}
+        draggable={draggable}
+        onDragEnd={onDragEnd}
       />
       {selected ? (
         <KonvaCircle
@@ -440,8 +475,14 @@ function FixturePolygon(props: {
   selected?: boolean;
   listening?: boolean;
   dash?: number[];
+  /** Slice G: when the shape is the selected one (Select mode, pan not
+   *  armed), Konva's native drag provides the transient move preview. */
+  draggable?: boolean;
+  /** Slice G: committed exactly once on the drag's pointer-up. */
+  onDragEnd?: (evt: Konva.KonvaEventObject<DragEvent>) => void;
 }) {
-  const { geometry, id, fill, stroke, strokeWidth, selected, listening, dash } = props;
+  const { geometry, id, fill, stroke, strokeWidth, selected, listening, dash, draggable, onDragEnd } =
+    props;
   const points = geometry.points.flatMap((pt) => [pt.x, pt.y]);
   return (
     <>
@@ -454,6 +495,8 @@ function FixturePolygon(props: {
         strokeWidth={strokeWidth}
         dash={dash}
         listening={listening}
+        draggable={draggable}
+        onDragEnd={onDragEnd}
       />
       {selected ? (
         <KonvaLine
@@ -494,6 +537,10 @@ function FixtureCanvasView() {
   // Undo/Redo buttons additionally clear the id when the shape is gone from
   // the restored document.
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Slice G: transient short status shown when a move gesture is rejected
+  // (the shape would leave the image). Auto-clears after a short delay so
+  // the status line does not stick; it never enters the model history.
+  const [moveError, setMoveError] = useState<string | null>(null);
 
   // Gesture handlers run outside React's render cycle; keep the latest
   // values reachable without rebinding the Stage on every render.
@@ -635,7 +682,8 @@ function FixtureCanvasView() {
   }, [containerRef, setView]);
 
   // Escape cancels an in-progress draft (drag or polygon) without touching
-  // the document.
+  // the document (a running shape move is cancelled by Konva on Escape,
+  // restoring the dragged node's position — nothing to reset here).
   const hasDraft = draft !== null || polygonDraft !== null;
   useEffect(() => {
     if (!hasDraft) return;
@@ -648,6 +696,14 @@ function FixtureCanvasView() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [hasDraft]);
+
+  // Slice G: auto-clear the transient move-rejected status so it does not
+  // stick in the status line.
+  useEffect(() => {
+    if (moveError === null) return;
+    const timer = window.setTimeout(() => setMoveError(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [moveError]);
 
   // Left-button pointer down. Pan takes PRIORITY over drawing: the Pan
   // tool or held Space starts a pan gesture and NEVER records a polygon
@@ -862,6 +918,73 @@ function FixtureCanvasView() {
     // bounded, normalized, >= 1 px), the document stays untouched.
   };
 
+  /**
+   * Slice G — move the selected shape. Konva's native `draggable` (on the
+   * selected committed node only) provides the transient preview while the
+   * pointer moves; nothing commits during the drag.
+   *
+   * The viewport transform (scale + offset) lives on the parent fitted
+   * `Group`, not on the shape, so the shape's own x/y are its LOCAL
+   * image-space position (rect top-left, circle center, polygon origin 0,0).
+   * On `dragend` the image-space translation is the dragged node's local x/y
+   * minus the authoritative model position — a plain image-space translation,
+   * correct at any zoom (AGENTS.md invariant 2); no grab-point tracking or
+   * `screenToImage` is needed.
+   *
+   * The renderer position is then restored EXPLICITLY to the authoritative
+   * local model position for the kind (rect `{x,y}`, circle `{x:cx,y:cy}`,
+   * polygon `{x:0,y:0}`) before committing, so the model — not the transient
+   * Konva node — is the source of truth (invariant 1). A single `moveShape`
+   * runs on the present document and, only when the result is valid, is
+   * committed once through `BoundedHistory` (one gesture = one history step).
+   * A rejected move (the shape would leave the image) is NOT committed: the
+   * document stays byte-identical, the renderer is restored to the model and
+   * a short status is shown.
+   */
+  const onShapeDragEnd = (nodeId: string) => (evt: Konva.KonvaEventObject<DragEvent>) => {
+    const history = historyRef.current;
+    const node = evt.target as Konva.Node;
+    if (history === null) return;
+    // The viewport transform (scale + offset) lives on the parent fitted
+    // `Group`, not on the shape, so the shape's own x/y are its LOCAL
+    // image-space position — Konva's drag has moved it to the (dragged)
+    // local position, and the delta from the authoritative model position
+    // is exactly the image-space translation, correct at any zoom.
+    const shape = history.present.nodes.find(
+      (n): n is RectangleNode | CircleNode | PolygonNode => n.id === nodeId && n.kind !== 'group',
+    );
+    const geometry = shape?.geometry;
+    const authoritative: Vec2 | undefined =
+      geometry === undefined
+        ? undefined
+        : 'points' in geometry
+          ? { x: 0, y: 0 }
+          : 'cx' in geometry
+            ? { x: geometry.cx, y: geometry.cy }
+            : { x: geometry.x, y: geometry.y };
+    if (authoritative === undefined) return;
+    const dx = node.x() - authoritative.x;
+    const dy = node.y() - authoritative.y;
+    // Restore the renderer to the authoritative model position (a plain
+    // Konva `position`) before committing, so the model — not the transient
+    // dragged node — is the source of truth (invariant 1). The committed
+    // document (a new geometry) re-renders the shape at its position either
+    // way.
+    node.position(authoritative);
+    node.getLayer()?.batchDraw();
+    if (dx === 0 && dy === 0) return; // no-op: nothing to commit
+    const result = moveShape(history.present, nodeId, dx, dy);
+    if (result.ok) {
+      // One completed gesture = exactly one history entry; the new present
+      // (a new geometry object) re-renders the shape at its authoritative
+      // position.
+      history.commit(result.document);
+    } else {
+      // Rejected: the document stays byte-identical (never committed) and a
+      // short status names the failure (auto-cleared above).
+      setMoveError('Move rejected: shape would leave the image.');
+    }
+  };
 
   // Apply the running pan: translate ONLY the view offset by the stage-local
   // pointer delta (the scale is untouched — the view is a pure translation,
@@ -910,6 +1033,13 @@ function FixtureCanvasView() {
     selectedId !== null
       ? (selectedShapeIn(document, selectedId) ?? undefined)
       : undefined;
+
+  // Slice G: the currently selected shape is draggable with Konva's native
+  // drag only in Select mode and only when pan is not armed (the Pan tool or
+  // held Space keep priority and must never start a shape drag). The
+  // selection is transient viewport state, so this is recomputed each render.
+  const canDragShape =
+    tool === 'select' && !spacePan && selectedId !== null && selectedNode !== undefined;
 
   // The draft preview and the commit use the same pure mapping, selected by
   // the active drawing tool (tool switching cancels any running draft).
@@ -1096,6 +1226,8 @@ function FixtureCanvasView() {
                     stroke={RECT_STROKE}
                     strokeWidth={RECT_STROKE_WIDTH}
                     selected={node.id === selectedId}
+                    draggable={canDragShape && node.id === selectedId}
+                    onDragEnd={onShapeDragEnd(node.id)}
                   />
                 ) : node.kind === 'circle' && node.visible ? (
                   <FixtureCircle
@@ -1106,6 +1238,8 @@ function FixtureCanvasView() {
                     stroke={CIRCLE_STROKE}
                     strokeWidth={CIRCLE_STROKE_WIDTH}
                     selected={node.id === selectedId}
+                    draggable={canDragShape && node.id === selectedId}
+                    onDragEnd={onShapeDragEnd(node.id)}
                   />
                 ) : node.kind === 'polygon' && node.visible ? (
                   <FixturePolygon
@@ -1116,6 +1250,8 @@ function FixtureCanvasView() {
                     stroke={POLYGON_STROKE}
                     strokeWidth={POLYGON_STROKE_WIDTH}
                     selected={node.id === selectedId}
+                    draggable={canDragShape && node.id === selectedId}
+                    onDragEnd={onShapeDragEnd(node.id)}
                   />
                 ) : null,
               )}
@@ -1189,6 +1325,7 @@ function FixtureCanvasView() {
             : ''}
         {pan !== null ? ' Panning.' : ''}
         {spacePan ? ' Hold Space to pan.' : ''}
+        {moveError !== null ? ` ${moveError}` : ''}
       </p>
       {/* Dev-fixture-only, read-only model output for e2e assertions. */}
       <output
