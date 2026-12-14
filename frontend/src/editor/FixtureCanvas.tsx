@@ -74,13 +74,35 @@
  * state only: it never enters the model history and leaves the document
  * byte-identical (invariants 2 and 4). Wheel zoom and Fit keep working
  * while Pan is active.
+ *
+ * Slice E adds a Polygon tool beside Rectangle and Circle. Vertices are
+ * collected from discrete left-button clicks, each stored in IMAGE
+ * coordinates at click time through the CURRENT view transform
+ * (`screenToImage` + `clampToImage` — AGENTS.md invariant 2: stored
+ * coordinates are original image pixels, viewport-independent). The draft
+ * keeps image-space vertices only (never screen clicks or a frozen
+ * transform), so panning or zooming between vertices cannot distort
+ * anything; a new click is simply mapped through whatever view is current.
+ * The preview is a transient open `Konva.Line` that never commits. Enter or
+ * the toolbar Finish button commits the draft ONCE through the existing
+ * `createShape`/`BoundedHistory` (one history entry per completed gesture —
+ * invariant 4); the command's `geometryError` (the shared v1 contract)
+ * rejects incomplete (< 3 vertices), duplicate-vertex, out-of-bounds or
+ * zero-area drafts and leaves the document byte-identical. Escape cancels.
+ * No repeated closing point is ever recorded, and a click whose image point
+ * duplicates a recorded vertex is ignored. Panning takes priority: the Pan
+ * tool or held Space pans (and a Space-held or Pan-tool press never records
+ * a polygon vertex — the Polygon tool only records clicks when pan is not
+ * armed). Committed polygons render with `Konva.Line` (closed) in the shared
+ * document order, mixed with rectangles and circles.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Circle as KonvaCircle,
   Group,
   Image,
   Layer,
+  Line as KonvaLine,
   Rect as KonvaRect,
   Stage,
 } from 'react-konva';
@@ -93,6 +115,7 @@ import {
   isFixtureRequested,
 } from './fixtureImage';
 import { circleGeometryFromDrag } from './circleGeometry';
+import { polygonAppendClick, polygonClickToImage } from './polygonGeometry';
 import { rectangleGeometryFromDrag } from './rectangleGeometry';
 import { createShape } from '../domain/commands';
 import { BoundedHistory } from '../domain/history';
@@ -102,6 +125,8 @@ import type {
   AnnotationDocument,
   CircleGeometry,
   CircleNode,
+  PolygonGeometry,
+  PolygonNode,
   RectangleGeometry,
   RectangleNode,
 } from '../domain/types';
@@ -114,6 +139,10 @@ const RECT_STROKE_WIDTH = 1.5;
 const CIRCLE_FILL = 'rgba(16, 185, 129, 0.35)';
 const CIRCLE_STROKE = '#047857';
 const CIRCLE_STROKE_WIDTH = 1.5;
+/** Committed polygon style: translucent fill + visible outline. */
+const POLYGON_FILL = 'rgba(168, 85, 247, 0.35)';
+const POLYGON_STROKE = '#7e22ce';
+const POLYGON_STROKE_WIDTH = 1.5;
 
 /** Per-notch wheel-zoom factor: deltaY -100 (one notch) multiplies the scale by this. */
 const WHEEL_ZOOM_STEP = 1.125;
@@ -127,7 +156,7 @@ const MAX_ZOOM_FACTOR = 8;
 
 /** Active tool: the persistent toolbar selection. The pan tool makes every
  *  left-button drag a pan gesture; select is passive (WO-02 later slices). */
-type Tool = 'select' | 'rectangle' | 'circle' | 'pan';
+type Tool = 'select' | 'rectangle' | 'circle' | 'polygon' | 'pan';
 
 /** Transient draft state while a left-button drag is in progress. */
 interface DraftState {
@@ -140,6 +169,14 @@ interface DraftState {
 interface PanState {
   start: Vec2;
   delta: Vec2;
+}
+
+/** Transient polygon draft: the vertices recorded so far, each in IMAGE
+ *  coordinates (mapped through the current view at click time, clamped to
+ *  the image). No screen positions or transforms are retained: panning or
+ *  zooming between clicks cannot distort recorded vertices (invariant 2). */
+interface PolygonDraftState {
+  points: PolygonGeometry['points'];
 }
 
 /**
@@ -234,6 +271,15 @@ function nextCircleName(document: AnnotationDocument): string {
   return count === 0 ? 'Circle' : `Circle ${count + 1}`;
 }
 
+/** Name of the next shape the Polygon tool appends ("Polygon", "Polygon 2", ...). */
+function nextPolygonName(document: AnnotationDocument): string {
+  let count = 0;
+  for (const node of document.nodes) {
+    if (node.kind === 'polygon') count += 1;
+  }
+  return count === 0 ? 'Polygon' : `Polygon ${count + 1}`;
+}
+
 /**
  * Stage-local (CSS px) pointer position computed directly from a native
  * MouseEvent's clientX/clientY. Unlike `stage.getPointerPosition()` (which
@@ -293,6 +339,30 @@ function FixtureCircle(props: {
   );
 }
 
+/** One polygon in native image coordinates (child of the fitted group).
+ *  Rendered with `Konva.Line` (closed): the stored vertices are the outline
+ *  and the nonzero fill rule fills the interior (DATA_MODEL.md: no holes,
+ *  single contour). */
+function FixturePolygon(props: {
+  geometry: PolygonGeometry;
+  fill: string;
+  stroke: string;
+  strokeWidth: number;
+  dash?: number[];
+}) {
+  const { geometry, fill, stroke, strokeWidth, dash } = props;
+  return (
+    <KonvaLine
+      points={geometry.points.flatMap((pt) => [pt.x, pt.y])}
+      closed
+      fill={fill}
+      stroke={stroke}
+      strokeWidth={strokeWidth}
+      dash={dash}
+    />
+  );
+}
+
 function FixtureCanvasView() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const { size, transform, fitScale, setView } = useFitViewport(containerRef);
@@ -309,6 +379,9 @@ function FixtureCanvasView() {
   const [spacePan, setSpacePan] = useState(false);
   // The running pan gesture (active while the Pan tool or held Space pans).
   const [pan, setPan] = useState<PanState | null>(null);
+  // In-progress polygon draft (slice E): clicks + the view transform frozen
+  // at the first click. Transient — never committed until Enter/Finish.
+  const [polygonDraft, setPolygonDraft] = useState<PolygonDraftState | null>(null);
 
   // Gesture handlers run outside React's render cycle; keep the latest
   // values reachable without rebinding the Stage on every render.
@@ -319,6 +392,7 @@ function FixtureCanvasView() {
   const fitScaleRef = useRef(fitScale);
   const spacePanRef = useRef(spacePan);
   const panRef = useRef(pan);
+  const polygonDraftRef = useRef(polygonDraft);
   useEffect(() => {
     toolRef.current = tool;
   }, [tool]);
@@ -340,6 +414,9 @@ function FixtureCanvasView() {
   useEffect(() => {
     panRef.current = pan;
   }, [pan]);
+  useEffect(() => {
+    polygonDraftRef.current = polygonDraft;
+  }, [polygonDraft]);
 
   const stageRef = useRef<Konva.Stage | null>(null);
   // Ref to the stage's backing <canvas> element, used to compute
@@ -388,7 +465,7 @@ function FixtureCanvasView() {
   // Suppressed while a rectangle draft is in progress so the gesture's
   // endpoints stay in one view transform.
   const fitView = () => {
-    if (draftRef.current !== null) return;
+    if (draftRef.current !== null || polygonDraftRef.current !== null) return;
     const element = containerRef.current;
     if (element === null) return;
     const { clientWidth, clientHeight } = element;
@@ -424,7 +501,9 @@ function FixtureCanvasView() {
     if (element === null) return;
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
-      if (draftRef.current !== null) return; // frozen during a draft
+      // Frozen during ANY draft: drag endpoints (drag tools) and the
+      // polygon's frozen first-click transform must not change mid-gesture.
+      if (draftRef.current !== null || polygonDraftRef.current !== null) return;
       const borderBox = element.getBoundingClientRect();
       const pointer: Vec2 = {
         x: event.clientX - borderBox.left - element.clientLeft,
@@ -443,40 +522,71 @@ function FixtureCanvasView() {
     return () => element.removeEventListener('wheel', onWheel);
   }, [containerRef, setView]);
 
-  // Escape cancels an in-progress draft without touching the document.
-  const hasDraft = draft !== null;
+  // Escape cancels an in-progress draft (drag or polygon) without touching
+  // the document.
+  const hasDraft = draft !== null || polygonDraft !== null;
   useEffect(() => {
     if (!hasDraft) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setDraft(null);
+      if (event.key === 'Escape') {
+        setDraft(null);
+        setPolygonDraft(null);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [hasDraft]);
 
-  // Left-button pointer down: a pan gesture when the Pan tool or held Space
-  // is active, otherwise a Rectangle draft when the Rectangle tool is
-  // selected, otherwise nothing (the select tool is passive for now).
+  // Left-button pointer down. Pan takes PRIORITY over drawing: the Pan
+  // tool or held Space starts a pan gesture and NEVER records a polygon
+  // vertex (a Space-held or Pan-tool press while the Polygon tool is active
+  // pans instead of drawing — panning while armed cannot move the view
+  // underneath an in-progress polygon draft, and each recorded vertex stays
+  // in the image coordinates it was clicked at). Otherwise a
+  // Rectangle/Circle drag draft starts, or (Polygon tool) one vertex is
+  // recorded through the CURRENT view transform (slice E).
   const beginGesture = (evt: Konva.KonvaEventObject<MouseEvent>) => {
     const stageEl = stageElRef.current;
     if (stageEl === null) return;
     const toolNow = toolRef.current;
+    const position = eventPointerPosition(evt.evt, stageEl);
     if (toolNow === 'pan' || (spacePanRef.current && toolNow !== 'select')) {
-      const position = eventPointerPosition(evt.evt, stageEl);
       setPan({ start: position, delta: { x: 0, y: 0 } });
       return;
     }
+    if (toolNow === 'polygon') {
+      const view = transformRef.current;
+      if (view === null) return;
+      // Out-of-image clicks are ignored (never clamped): the v1 contract
+      // bounds every vertex to the image, so such a click can never
+      // contribute a valid vertex.
+      const image = polygonClickToImage(position, view, FIXTURE_IMAGE_WIDTH, FIXTURE_IMAGE_HEIGHT);
+      if (image === null) return;
+      const current = polygonDraftRef.current;
+      const appended = polygonAppendClick(
+        current !== null ? current.points : [],
+        image,
+      );
+      if (appended !== null) {
+        // A click whose image point duplicates a recorded vertex is
+        // ignored (no repeated closing point); otherwise the draft — or a
+        // fresh one — carries the new vertex.
+        setPolygonDraft({ points: appended });
+      }
+      return;
+    }
     if (toolNow !== 'rectangle' && toolNow !== 'circle') return;
-    const position = eventPointerPosition(evt.evt, stageEl);
     setDraft({ start: position, current: position });
   };
 
-  // Left-button pointer move: pan offset deltas or draft preview.
+  // Left-button pointer move: pan offset deltas or drag-draft preview.
+  // Polygon drafts are click-based: moves between clicks render no preview
+  // change (the open `Konva.Line` stays at the recorded vertices).
   const moveDraft = (evt: Konva.KonvaEventObject<MouseEvent>) => {
     const stageEl = stageElRef.current;
+    if (stageEl === null) return;
     const runningPan = panRef.current;
     if (runningPan !== null) {
-      if (stageEl === null) return;
       const position = eventPointerPosition(evt.evt, stageEl);
       setPan({
         start: runningPan.start,
@@ -484,7 +594,6 @@ function FixtureCanvasView() {
       });
       return;
     }
-    if (stageEl === null) return;
     const current = draftRef.current;
     if (current === null) return;
     setDraft({ start: current.start, current: eventPointerPosition(evt.evt, stageEl) });
@@ -496,16 +605,82 @@ function FixtureCanvasView() {
       return;
     }
     setDraft(null);
+    setPolygonDraft(null);
   };
 
-  const finishDraft = (evt?: Konva.KonvaEventObject<MouseEvent>) => {
+  /**
+   * Pointer left the Stage: only the ACTIVE press is cancelled (the running
+   * pan or drag-draft gesture). An in-progress POLYGON draft keeps its
+   * recorded image-space vertices, so the user can move the pointer onto
+   * the toolbar and press Finish without losing the shape (Escape and tool
+   * switching still cancel it — `cancelDraft`).
+   */
+  const leaveStage = () => {
     if (panRef.current !== null) {
-      // Pan gesture complete: the view already carries the final offset, so
-      // just drop the running gesture state. The document is untouched.
       setPan(null);
       return;
     }
+    setDraft(null);
+  };
+
+  /**
+   * Commit the in-progress polygon draft (Enter or the Finish button,
+   * slice E). The recorded image-space vertices (each captured through the
+   * view current at its click, so the preview and the commit are
+   * identical) are committed ONCE through the existing `createShape`
+   * command: the command's `geometryError` check (the shared v1 contract)
+   * rejects incomplete (< 3 vertices), duplicate-vertex, out-of-bounds or
+   * zero-area drafts and leaves the document byte-identical — a successful
+   * commit adds exactly one `BoundedHistory` entry (one gesture = one
+   * history step).
+   */
+  const commitPolygonDraft = useCallback(() => {
+    const current = polygonDraftRef.current;
+    if (current === null) return;
+    setPolygonDraft(null);
+    const history = historyRef.current;
+    const created = createShape(history.present, {
+      kind: 'polygon',
+      geometry: { points: current.points },
+      name: nextPolygonName(history.present),
+    });
+    if (created.ok) {
+      // One completed gesture = exactly one history entry; the hook's
+      // `commit` also mirrors the new present into React state.
+      history.commit(created.document);
+    }
+    // On failure (incomplete / duplicate / out-of-bounds / zero-area) the
+    // command returned an error and the document stays untouched.
+  }, []);
+
+  /** Enter finishes the polygon draft (only while the Polygon tool owns the
+   *  gesture — the Polygon tool is the only tool that records polygon
+   *  clicks, and tool switching cancels any running polygon draft).
+   *  `preventDefault` stops the Enter default (button re-fire / form
+   *  submission) and the ref guard makes one Enter press commit exactly
+   *  once: the handler reads the live refs, so it can stay stable for the
+   *  component lifetime (the commit itself is idempotent — a second call
+   *  with no draft is a no-op). */
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Enter' || toolRef.current !== 'polygon') return;
+      if (polygonDraftRef.current === null) return;
+      event.preventDefault();
+      commitPolygonDraft();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [commitPolygonDraft]);
+
+  const finishDraft = (evt?: Konva.KonvaEventObject<MouseEvent>) => {
     const stageEl = stageElRef.current;
+    if (panRef.current !== null) {
+      // Pan gesture complete: the view already carries the final offset, so
+      // just drop the running gesture state. The document is untouched and
+      // no polygon vertex was or will be recorded (Pan priority).
+      setPan(null);
+      return;
+    }
     const current = draftRef.current;
     const view = transformRef.current;
     setDraft(null);
@@ -593,6 +768,9 @@ function FixtureCanvasView() {
   const circles = document.nodes.filter(
     (node): node is CircleNode => node.kind === 'circle' && node.visible,
   );
+  const polygons = document.nodes.filter(
+    (node): node is PolygonNode => node.kind === 'polygon' && node.visible,
+  );
 
   // The draft preview and the commit use the same pure mapping, selected by
   // the active drawing tool (tool switching cancels any running draft).
@@ -627,6 +805,28 @@ function FixtureCanvasView() {
           onClick={() => setTool(tool === 'rectangle' ? 'select' : 'rectangle')}
         >
           Rectangle
+        </button>
+        <button
+          type="button"
+          data-testid="tool-polygon"
+          className={tool === 'polygon' ? 'tool active' : 'tool'}
+          aria-pressed={tool === 'polygon'}
+          onClick={() => {
+            // Switching the persistent tool drops any running gesture.
+            cancelDraft();
+            setTool(tool === 'polygon' ? 'select' : 'polygon');
+          }}
+        >
+          Polygon
+        </button>
+        <button
+          type="button"
+          data-testid="polygon-finish"
+          className="tool"
+          disabled={polygonDraft === null}
+          onClick={commitPolygonDraft}
+        >
+          Finish
         </button>
         <button
           type="button"
@@ -698,7 +898,7 @@ function FixtureCanvasView() {
           }}
           onMouseMove={moveDraft}
           onMouseUp={finishDraft}
-          onMouseLeave={cancelDraft}
+          onMouseLeave={leaveStage}
         >
           <Layer>
             {/* The single fitted group: background + shapes at native image
@@ -725,9 +925,42 @@ function FixtureCanvasView() {
                     stroke={CIRCLE_STROKE}
                     strokeWidth={CIRCLE_STROKE_WIDTH}
                   />
+                ) : node.kind === 'polygon' && node.visible ? (
+                  <FixturePolygon
+                    key={node.id}
+                    geometry={node.geometry}
+                    fill={POLYGON_FILL}
+                    stroke={POLYGON_STROKE}
+                    strokeWidth={POLYGON_STROKE_WIDTH}
+                  />
                 ) : null,
               )}
-              {/* Transient draft preview (never committed). */}
+              {/* Transient polygon draft: an OPEN line through the recorded
+                  image-space vertices (never committed) plus a marker per
+                  vertex. The vertices are the exact image coordinates the
+                  commit will use (captured at each click through the view
+                  current then). */}
+              {polygonDraft !== null && polygonDraft.points.length > 0 ? (
+                <>
+                  {polygonDraft.points.length > 1 ? (
+                    <KonvaLine
+                      points={polygonDraft.points.flatMap((pt) => [pt.x, pt.y])}
+                      stroke={POLYGON_STROKE}
+                      strokeWidth={POLYGON_STROKE_WIDTH}
+                      dash={[6, 4]}
+                    />
+                  ) : null}
+                  {polygonDraft.points.map((pt, index) => (
+                    <KonvaLine
+                      key={`polygon-draft-vertex-${index}`}
+                      points={[pt.x - 2, pt.y - 2, pt.x + 2, pt.y - 2, pt.x + 2, pt.y + 2, pt.x - 2, pt.y + 2]}
+                      closed
+                      fill={POLYGON_STROKE}
+                    />
+                  ))}
+                </>
+              ) : null}
+              {/* Transient drag-draft preview (never committed). */}
               {draftGeometry !== null &&
                 (tool === 'circle' ? (
                   <FixtureCircle
@@ -754,11 +987,15 @@ function FixtureCanvasView() {
         )}
       </div>
       <p className="fixture-status" role="status" aria-live="polite">
-        Fixture: {rectangles.length} rectangle(s), {circles.length} circle(s) in the document.
+        Fixture: {rectangles.length} rectangle(s), {circles.length} circle(s), {polygons.length} polygon(s) in the document.
         {transform !== null && fitScale !== null
           ? ` Zoom ${Math.round((transform.scale / fitScale) * 100)}%.`
           : ''}
-        {hasDraft ? ' Drag in progress (Escape cancels).' : ''}
+        {polygonDraft !== null
+          ? ` Polygon in progress: ${polygonDraft.points.length} vertex/vertices (Enter or Finish commits, Escape cancels).`
+          : hasDraft
+            ? ' Drag in progress (Escape cancels).'
+            : ''}
         {pan !== null ? ' Panning.' : ''}
         {spacePan ? ' Hold Space to pan.' : ''}
       </p>

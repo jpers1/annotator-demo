@@ -352,3 +352,62 @@ After human approval and preflight, issue `work-orders/01-foundation.md` against
   selection highlight.
 - Explicitly not next: grouping/visibility (WO-03), persistence (WO-04),
   deployment (WO-05/06).
+
+
+## WO-02 update — slice E Polygon draw tool (executor, 2026-12-14)
+
+- Verified base SHA/date: `6def1e5` (WO-02 D, 2026-12-14) on
+  `feature/02-canvas-editor`; tree clean before this slice.
+- PR: same shared WO-02 draft PR #3 (`feature/02-canvas-editor` -> `main`),
+  draft, not merged. CI runs on push; status recorded in the PR run logs.
+- Acceptance IDs implemented and evidenced: polygon portion of the WO-02
+  canvas acceptance and P0-02/03 for polygons. Scope evidence: (1) pure
+  `polygonClickToImage` / `polygonAppendClick`
+  (`frontend/src/editor/polygonGeometry.ts`): each click is stored in IMAGE
+  coordinates at click time through the CURRENT view (`screenToImage`;
+  never clamped — out-of-image clicks return null and are ignored), and a
+  click duplicating a recorded vertex is ignored (no repeated closing
+  point); 7 focused Vitest cases
+  (`frontend/tests/editor/polygonGeometry.test.ts`) with explicit
+  transforms and hand-computed image geometry (mapping, inclusive bounds,
+  out-of-image null, append/duplicate/closing-point). (2)
+  `FixtureCanvas.tsx` adds a `polygon` tool + Finish button
+  (`data-testid="tool-polygon"` / `polygon-finish`) beside Rectangle and
+  Circle: a left-button click records one image-space vertex through the
+  live view transform (the draft keeps image vertices only — no screen
+  positions or frozen transform); the preview is a transient open
+  `Konva.Line` plus per-vertex markers that never commits; Escape cancels;
+  Enter or Finish commits ONCE through the existing `createShape`
+  (the command's `geometryError` rejects incomplete <3 / duplicate /
+  out-of-bounds / zero-area and leaves the document byte-identical) + one
+  `BoundedHistory` entry. Pan priority: the Pan tool or held Space pans and
+  never records a vertex. Stage `mouseLeave` cancels only the active
+  drag/pan — a polygon draft survives the pointer leaving the Stage so the
+  Finish button is reachable (Escape / tool switching still cancel).
+  Committed polygons render with `Konva.Line` (closed, translucent purple
+  fill + outline) in the shared document order, mixed with rectangles and
+  circles. Rectangle, Circle, Pan, Zoom and Fit behavior is unchanged (all
+  six pre-existing Chromium tests + the new one pass). (3) One short
+  Playwright Chromium case (`frontend/e2e/polygon-draw.spec.ts`, helpers
+  copied from the other draw specs): three real clicks commit a triangle
+  via Enter whose vertices match independently expected image coordinates
+  within 1 px (name/id/order/bounds/no-closing-point checked via the
+  hidden read-only fixture model output); the committed polygon renders
+  (independent interior-pixel check); a 2-vertex Enter is rejected
+  (byte-identical document, draft dropped) and a fresh 3-click gesture
+  commits "Polygon 2" with the Finish BUTTON (pointer leaves the Stage —
+  draft preserved); a letterbox click is ignored (no vertex, Finish
+  disabled); a closing-point click is ignored (draft stays at 2 distinct
+  vertices, Enter rejects); Escape cancels; a held-Space drag pans
+  (independent offset delta, scale 100%) and records no vertex.
+- Missing/failed/skipped/blocked evidence: select tool + topmost hit/drag,
+  selection, shape editing, keyboard shortcuts — NOT IMPLEMENTED (later
+  WO-02 slices). Desktop UI screenshot deferred to the final visual
+  evidence slice (work order). No backend or CI changes in this slice.
+- Approved deviations and risks: none. No new npm dependencies. Out-of-image
+  clicks are ignored (not clamped) per slice review: the v1 contract bounds
+  every vertex, so such clicks can never contribute a valid vertex.
+- Next: WO-02 slices — Select tool + topmost hit/drag, selection highlight,
+  final visual evidence (desktop 1280x800 screenshot).
+- Explicitly not next: grouping/visibility (WO-03), persistence (WO-04),
+  deployment (WO-05/06).
