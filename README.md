@@ -1,10 +1,12 @@
 # Image Annotation Platform — P0 prototype
 
-**Status: WO-01 implemented** — locked scaffold and native renderer-independent
-document foundation (domain model, validation, commands, bounded history,
-view transforms, frontend build/lint/test baseline, backend API scaffold, CI).
-Canvas editing (WO-02), grouping/visibility UX (WO-03), persistence (WO-04)
-and deployment/verification (WO-05/06) are **not implemented yet**. See
+**Status: WO-01 implemented, WO-02 in progress (slice A1)** — locked scaffold
+and native renderer-independent document foundation (domain model, validation,
+commands, bounded history, view transforms, frontend build/lint/test baseline,
+backend API scaffold, CI). WO-02 slice A1 adds a dev-only fitted fixture
+canvas (`npm run dev` + `?fixture=1`). The rest of canvas editing (WO-02),
+grouping/visibility UX (WO-03), persistence (WO-04) and
+deployment/verification (WO-05/06) are **not implemented yet**. See
 `work-orders/` for scope of each step.
 
 A self-hosted, browser-based vector annotation editor for computer vision
@@ -17,6 +19,7 @@ production-ready and must not be exposed publicly (loopback only).
 |---|---|
 | `frontend/src/domain/` | Pure TS v1 document types, structural + semantic validation (`validate.ts`), immutable create/move/resize/rename/delete commands (`commands.ts`), bounded past/present/future history (`history.ts`), pure image↔screen view transforms (`transforms.ts`). No renderer imports in `src/domain/` (enforced by ESLint). |
 | `frontend/src/` (shell) | Vite + React 19 + TS strict workspace shell with a Konva canvas **placeholder** clearly labeled as scaffold (not a tool). No drawing, selection, persistence or network behavior. |
+| `frontend/src/editor/` (WO-02 A1) | Dev-only fitted fixture: a synthetic, deterministic 640×480 image (`editor/fixtureImage.ts`, generated in-memory — no fetch/upload) rendered by a React-Konva stage in one background layer (`editor/FixtureCanvas.tsx`), fitted to the workspace via domain `fitToView` + `ResizeObserver`. Display-only (no tools, no input); shown only in DEV builds with `?fixture=1`; normal app render path unchanged. |
 | `backend/` | FastAPI scaffold with a provisional `GET /healthz` that returns **503 not_ready** (persistence is WO-04; it does not claim readiness). No storage code, no image/document endpoints. |
 | `frontend/tests/`, `backend/tests/` | 107 Vitest domain tests (fixture + invalid variants, immutability, ≥50-step history, no-op/redo behavior, transforms) and 3 real backend scaffold tests (ASGI test client). |
 | CI | `.github/workflows/ci.yml`: clean `npm ci` + lint + typecheck + test + build (Node 22.24.0) and locked pip install + `ruff` + `pytest` (Python 3.12). SHA-pinned actions, `contents: read` only. |
@@ -31,7 +34,7 @@ docs/                        product / architecture / data / API / tests / deplo
 work-orders/                 bounded PR instructions (WO-01 … WO-06)
 frontend/
   src/domain/                pure model, validation, commands, history, transforms
-  src/editor/                Konva adapter (scaffold placeholder only in WO-01)
+  src/editor/                Konva adapter (WO-01 placeholder; WO-02 A1 fitted dev fixture)
   tests/domain/              Vitest unit tests
 backend/
   app/                       FastAPI app (scaffold)
@@ -85,7 +88,8 @@ Run pytest from `backend/` (documented command: `python -m pytest`, which puts
 
 ### Not implemented yet (do not claim as available)
 
-- Browser E2E (`npm run test:e2e`, Playwright) — WO-02
+- Interactive canvas editor (draw/select/pan/zoom tools) — later WO-02 slices
+- Browser E2E (`npm run test:e2e`, Playwright) — later WO-02 slice
 - Compose/Nginx deployment, outages, volume survival — WO-05
 - Image upload, document persistence, real `/healthz` readiness — WO-04
 

@@ -46,6 +46,31 @@ After human approval and preflight, issue `work-orders/01-foundation.md` against
   after human merge of the WO-01 PR.
 - Explicitly not next: WO-03/WO-04/WO-05, any P1 feature, constitution edits.
 
+
+## WO-02 update — slice A1 fitted fixture (executor, 2026-12-14)
+
+- Verified main SHA/date: `fa0a803` (2026-12-14, Merge PR #2 feature/01-foundation
+  incl. WO-01 repairs 4f27dd2); tree clean before this slice.
+- Merged PRs / open PRs / CI links: PR #2 (WO-01) merged. Branch
+  `feature/02-canvas-editor` created from `main` (fa0a803); commit local only
+  this slice (per work order: PR is opened by the following slice). No PR yet.
+- Acceptance IDs implemented and evidenced: none of P0-01..P0-13 yet (fixture
+  slice is scaffolding for them). Scope evidence: synthetic deterministic
+  640×480 image generated in-memory (`frontend/src/editor/fixtureImage.ts`);
+  React-Konva stage rendering it in one layer fitted via domain `fitToView`
+  with ResizeObserver (`frontend/src/editor/FixtureCanvas.tsx`); gated on
+  `import.meta.env.DEV && ?fixture=1` so normal App render path and production
+  builds are unchanged (dead-code eliminated in the production bundle).
+- Missing/failed/skipped/blocked evidence: browser E2E/Playwright, interactive
+  tools, pan/zoom gestures — NOT IMPLEMENTED in this slice (next WO-02 slice).
+  No new unit tests: this slice ships no new pure domain logic; fixture
+  constants/dimensions are covered by the domain fixture tests.
+- Approved deviations and risks: none. No npm dependencies added (Konva,
+  React-Konva, React already locked in WO-01).
+- Next: WO-02 slice B — Playwright setup + `npm run test:e2e` with
+  deterministic fixture launch; then open the shared WO-02 draft PR.
+- Explicitly not next: tools/gestures (select/draw/pan/zoom), WO-03/04/05.
+
 ## Update template
 
 - Verified main SHA/date:
