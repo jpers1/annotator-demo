@@ -18,6 +18,34 @@ A browser-native, self-hosted, vector image annotator for domain experts. P0 is 
 
 After human approval and preflight, issue `work-orders/01-foundation.md` against verified current main. Run five bounded implementation PRs in sequence, then V-01 verification-only. Stop/repair if evidence fails. Timebox target 8 hours, not guaranteed. Do not add P1 before P0 gates pass. Human merge and release authority remains intact.
 
+## WO-01 update (executor, 2026-12-14)
+
+- Verified main SHA/date: `925d583` (2026-12-14), constitution merged via PR #1
+  (branch `add-annotation-constitution`); tree clean before WO-01.
+- Merged PRs / open PRs / CI links: PR #1 merged (constitution). WO-01 PR
+  opened from `feature/01-foundation` (see that PR; CI status recorded in its
+  run logs). No open PRs at start of WO-01.
+- Acceptance IDs implemented and evidenced: none of P0-01..P0-13 yet
+  (behavioral P0 acceptance starts in WO-02+). WO-01 scope evidence:
+  shared fixture validates and all mandated invalid variants fail
+  (`frontend/tests/domain/validation.test.ts`), document immutability and
+  60-step history + redo invalidation + no-op behavior
+  (`frontend/tests/domain/commands.test.ts`, `history.test.ts`), pure
+  forward/inverse transforms with independent expected coordinates
+  (`frontend/tests/domain/transforms.test.ts`), real backend scaffold tests
+  (`backend/tests/test_health.py`), lint/typecheck/test/build baseline green
+  locally; CI on push.
+- Missing/failed/skipped/blocked evidence: browser E2E, Compose, outage and
+  volume-survival evidence are OUT_OF_SCOPE for WO-01 (label: not implemented,
+  not passed). Backend `/healthz` is provisionally 503 not_ready until WO-04.
+- Approved deviations and risks: none. TypeScript pinned to 5.9.3 (5.x)
+  because the pinned typescript-eslint 8.75.0 supports <6.1.0; Node pinned
+  22.24.0. Known note: starlette 1.10.0 emits a deprecation warning about
+  httpx (works; locked).
+- Next recommended work order and prerequisites: WO-02 (canvas editor),
+  after human merge of the WO-01 PR.
+- Explicitly not next: WO-03/WO-04/WO-05, any P1 feature, constitution edits.
+
 ## Update template
 
 - Verified main SHA/date:

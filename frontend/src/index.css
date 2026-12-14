@@ -1,0 +1,56 @@
+/* WO-01 scaffold styles: plain CSS, no framework. */
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  background: #fafaf9;
+  color: #1c1917;
+}
+
+.app {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.app-header {
+  padding: 12px 20px;
+  border-bottom: 1px solid #e7e5e4;
+  background: #ffffff;
+}
+
+.app-header h1 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.app-subtitle {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: #57534e;
+}
+
+.workspace {
+  flex: 1;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 24px;
+}
+
+.canvas-placeholder {
+  border: 1px solid #d6d3d1;
+  background: #ffffff;
+}
+
+.status-bar {
+  padding: 8px 20px;
+  border-top: 1px solid #e7e5e4;
+  background: #ffffff;
+  font-size: 13px;
+  color: #57534e;
+}
