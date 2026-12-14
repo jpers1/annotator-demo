@@ -1,0 +1,6 @@
+# Development/test dependencies (WO-01) — exactly pinned.
+# Install: python -m pip install -r requirements-dev.txt
+-r requirements.txt
+httpx==0.29.0
+pytest==9.2.0
+ruff==0.17.7

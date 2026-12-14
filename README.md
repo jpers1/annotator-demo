@@ -1,12 +1,109 @@
 # Image Annotation Platform — P0 prototype
 
-**Status: constitution and implementation plan only. No application code, running service, test results or release have been verified or supplied in this package.**
+**Status: WO-01 implemented** — locked scaffold and native renderer-independent
+document foundation (domain model, validation, commands, bounded history,
+view transforms, frontend build/lint/test baseline, backend API scaffold, CI).
+Canvas editing (WO-02), grouping/visibility UX (WO-03), persistence (WO-04)
+and deployment/verification (WO-05/06) are **not implemented yet**. See
+`work-orders/` for scope of each step.
 
-A self-hosted, browser-based vector annotation editor for computer vision domain experts. P0 targets a complete, single-user annotation workflow in one OAP working day. It is not production-ready and must not be exposed publicly.
+A self-hosted, browser-based vector annotation editor for computer vision
+domain experts. P0 is a single-user functional prototype; it is not
+production-ready and must not be exposed publicly (loopback only).
 
-## Repository bootstrap
+## Implemented in WO-01
 
-Place the contents of this package at the repository root. The human lead reviews and approves the baseline, commits it to the initial protected `main`, and authorizes WO-01 in the approved disposable execution VM. The execution agent reads `AGENTS.md` first and implements only the assigned work order. If a repository already contains code or conflicting instructions, inspect and reconcile before implementation; do not overwrite existing work.
+| Area | What exists |
+|---|---|
+| `frontend/src/domain/` | Pure TS v1 document types, structural + semantic validation (`validate.ts`), immutable create/move/resize/rename/delete commands (`commands.ts`), bounded past/present/future history (`history.ts`), pure image↔screen view transforms (`transforms.ts`). No renderer imports in `src/domain/` (enforced by ESLint). |
+| `frontend/src/` (shell) | Vite + React 19 + TS strict workspace shell with a Konva canvas **placeholder** clearly labeled as scaffold (not a tool). No drawing, selection, persistence or network behavior. |
+| `backend/` | FastAPI scaffold with a provisional `GET /healthz` that returns **503 not_ready** (persistence is WO-04; it does not claim readiness). No storage code, no image/document endpoints. |
+| `frontend/tests/`, `backend/tests/` | 107 Vitest domain tests (fixture + invalid variants, immutability, ≥50-step history, no-op/redo behavior, transforms) and 3 real backend scaffold tests (ASGI test client). |
+| CI | `.github/workflows/ci.yml`: clean `npm ci` + lint + typecheck + test + build (Node 22.24.0) and locked pip install + `ruff` + `pytest` (Python 3.12). SHA-pinned actions, `contents: read` only. |
+| Locks | `frontend/package-lock.json` (npm, exact resolved versions) and `backend/requirements.lock.txt` (full transitive freeze) + pinned direct `requirements*.txt`. |
+
+## Repository layout
+
+```
+AGENTS.md / CLAUDE.md        OAP governance (read these first)
+contracts/                   normative v1 schema + shared fixture
+docs/                        product / architecture / data / API / tests / deploy / handoff
+work-orders/                 bounded PR instructions (WO-01 … WO-06)
+frontend/
+  src/domain/                pure model, validation, commands, history, transforms
+  src/editor/                Konva adapter (scaffold placeholder only in WO-01)
+  tests/domain/              Vitest unit tests
+backend/
+  app/                       FastAPI app (scaffold)
+  tests/                     pytest tests
+  requirements*.txt          pinned direct deps; requirements.lock.txt = full transitive lock
+.github/workflows/ci.yml     CI
+```
+
+## Toolchain (verified, pinned)
+
+- **Node** 22.24.0 (requirement: 22.x ≥ 22.12), npm 10.9.9
+- **Python** 3.12 (venv `backend/.venv`, pip 26.3.1); lock generated on CPython 3.12 / Linux x86_64
+- Frontend (resolved via `frontend/package-lock.json`): react/react-dom 19.3.1,
+  react-konva 19.3.2, konva 10.14.0, vite 8.4.3, @vitejs/plugin-react 6.3.1,
+  typescript 5.9.3 (5.x line: the pinned typescript-eslint 8.75.0 supports
+  `<6.1.0`), vitest 5.1.2, eslint 10.17.0, @eslint/js 10.0.1,
+  typescript-eslint 8.75.0, eslint-plugin-react-hooks 7.1.1,
+  @types/react 19.3.3, @types/react-dom 19.3.0, @types/node 22.20.8, globals 17.15.0
+- Backend (pinned in `backend/requirements.txt` / `requirements-dev.txt`):
+  fastapi 0.168.0, pydantic 2.14.4, pillow 13.0.0, uvicorn 0.56.0,
+  httpx 0.29.0, pytest 9.2.0, ruff 0.17.7
+- Compatibility was verified against upstream peer/engine metadata before
+  pinning (react-konva 19.3.2 peers: react ^19.3, konva ^10; vitest 5.1.2
+  peers: vite ^8, node ≥22.12; typescript-eslint 8.75.0 peers: eslint ^10,
+  typescript <6.1.0).
+
+## Setup and stable commands
+
+### Frontend (`frontend/`)
+
+```sh
+npm ci            # clean install from package-lock.json
+npm run lint      # ESLint (flat config, typescript-eslint + react-hooks)
+npm run typecheck # tsc --noEmit (strict)
+npm run test      # vitest run (107 tests, node environment)
+npm run build     # tsc --noEmit && vite build -> dist/
+npm run dev       # dev server, bound to 127.0.0.1 only
+```
+
+### Backend (`backend/`)
+
+```sh
+python3 -m venv .venv                      # (or your managed venv)
+.venv/bin/pip install -r requirements.lock.txt
+.venv/bin/python -m ruff check .           # lint
+.venv/bin/python -m pytest                 # 3 real scaffold tests
+```
+
+Run pytest from `backend/` (documented command: `python -m pytest`, which puts
+`app/` on the import path).
+
+### Not implemented yet (do not claim as available)
+
+- Browser E2E (`npm run test:e2e`, Playwright) — WO-02
+- Compose/Nginx deployment, outages, volume survival — WO-05
+- Image upload, document persistence, real `/healthz` readiness — WO-04
+
+## CI
+
+Pushing opens `.github/workflows/ci.yml`: two jobs (`frontend`, `backend`)
+as listed above. Actions are pinned by tag + SHA; the workflow requests
+`contents: read` only. Browser and Compose checks are intentionally
+`OUT_OF_SCOPE` in WO-01 and are not present here.
+
+## Safety
+
+No application authentication (by design, P0). Development servers bind to
+loopback only. No secrets, real images or data are tracked; tests use the
+synthetic fixture in `contracts/examples/`. The prototype must not be exposed
+publicly or on an unrestricted network.
+
+## Constitution documents
 
 | Document | Purpose |
 |---|---|
@@ -20,9 +117,5 @@ Place the contents of this package at the repository root. The human lead review
 | `docs/TEST_STRATEGY.md` | Verification and release gates |
 | `docs/DEPLOYMENT.md` | Independent deployment and safety contract |
 | `docs/OAP_PLAN.md` | One-day sequence, review protocol, stop rules |
-| `docs/HANDOFF.md` | Starting state / strategic continuity |
-| `work-orders/` | Five implementation PRs and final verification-only run |
-
-## Planned setup
-
-The intended deployment is `docker compose up -d --build` after the implementation exists. Development and verification commands will be established by the relevant PRs and documented here; the constitution package is not itself executable. Default binding will be `127.0.0.1:8080`, with the backend internal to Compose. No application authentication exists in P0; access is controlled outside the application. Do not use real confidential images or public exposure.
+| `docs/HANDOFF.md` | Verified current state / strategic continuity |
+| `work-orders/` | Bounded PR instructions (WO-01 … WO-06) |

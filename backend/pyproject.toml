@@ -1,0 +1,29 @@
+[project]
+name = "annotator-backend"
+version = "0.1.0"
+description = "Annotation backend (FastAPI scaffold; persistence lands in WO-04)."
+requires-python = ">=3.12"
+# Dependencies are managed via requirements*.txt + requirements.lock.txt so the
+# runtime environment is an explicit, locked artifact (WO-01).
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+extend-exclude = [".venv"]
+
+[tool.ruff.lint]
+select = [
+  "E",   # pycodestyle errors
+  "W",   # pycodestyle warnings
+  "F",   # pyflakes
+  "I",   # isort
+  "N",   # pep8-naming
+  "UP",  # pyupgrade
+  "B",   # flake8-bugbear
+  "SIM", # flake8-simplify
+  "C4",  # flake8-comprehensions
+]
