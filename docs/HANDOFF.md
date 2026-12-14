@@ -512,3 +512,66 @@ After human approval and preflight, issue `work-orders/01-foundation.md` against
   1280x800 screenshot).
 - Explicitly not next: grouping/visibility (WO-03), persistence (WO-04),
   deployment (WO-05/06).
+
+## WO-02 update — slice H Resize selected rectangle (executor, 2026-12-14)
+
+- Verified base SHA/date: `6e66f6a` (WO-02 G, 2026-12-14) on
+  `feature/02-canvas-editor`; tree clean before this slice.
+- PR: same shared WO-02 draft PR #3 (`feature/02-canvas-editor` -> `main`),
+  draft, not merged. CI runs on push; status recorded in the PR run logs.
+- Acceptance IDs implemented and evidenced: rectangle-resize portion of the
+  WO-02 canvas acceptance ("Rectangle and circle resize with handles, no
+  rotation or flips, normalize Konva scale into plain geometry; invalid edits
+  revert or clamp with status; one gesture = one history step") — RECTANGLE
+  only in this slice (circle/polygon resize are later slices). Evidence:
+  (1) one Konva `Transformer` in `frontend/src/editor/FixtureCanvas.tsx`, a
+  SIBLING of the scaled image `Group` inside the existing `Layer` (its anchors
+  render in stage coordinates, so the handles keep a constant on-screen size
+  at any zoom). It is attached to the native selected rectangle through the
+  Stage/shape id (the document node's stable UUID) in an effect keyed on the
+  selection/tool; `rotateEnabled={false}`, `flipEnabled={false}`,
+  `keepRatio={false}` and `ignoreStroke` keep it a plain 8-handle resize (no
+  rotation, no flips/mirrors, independent edges, anchor hit regions exactly
+  covering the native geometry); `onMouseDown` cancels bubbling so an anchor
+  press (empty Konva id) never reaches the Stage hit-test and clears the
+  selection. While a handle is dragged, the native rectangle's local x/y and
+  unit scaleX/scaleY are the transient preview (local image units — the
+  viewport scale is on the parent fitted group, so the math is zoom-
+  independent, invariant 2). On `transformend` (the Transformer's own event,
+  whose `evt.target` is the attached shape) the geometry is read in local
+  image units — x/y from the node position, width/height = model size times
+  the node's unit scale — the node's position and scale are restored to the
+  authoritative model state BEFORE committing or reverting, and a single
+  existing `updateShapeGeometry` runs on the present document: only a valid,
+  bounded result is committed once through the existing `BoundedHistory`
+  (one gesture = one history step, invariant 4); a rejected result is NOT
+  committed — the document stays byte-identical, the renderer is restored to
+  the model and a short auto-clearing status is shown. Circle and polygon
+  resizing are out of scope (the Transformer attaches to a rectangle only);
+  dragging (slice G), pan and the draw tools are undisturbed. (2) One focused
+  Playwright Chromium case (`frontend/e2e/rectangle-resize.spec.ts`, helpers
+  self-contained like the other draw specs): commits one rectangle at a known
+  position, selects it (real pointer click), zooms the view to a non-1 scale
+  via the wheel, then drags the ACTUAL bottom-right Transformer handle (with
+  `ignoreStroke` and no explicit padding, the anchor's center is exactly the
+  projected native box corner) to an independently computed viewport point,
+  asserting all FOUR native committed values (x, y, width, height — each
+  expected value computed independently from the handle drag delta / current
+  scale) within 1 image pixel. The resize adds exactly one undo entry: one
+  Undo restores the pre-resize document byte-identical (full model text
+  comparison) and one Redo restores the resized geometry. An invalid resize
+  (bottom-right handle dragged past the image's bottom edge so y + height >
+  480) never changes the model: the document stays byte-identical, a short
+  status is shown, and the next gesture still works from the restored
+  geometry (the transient Konva scale was reset after the rejected attempt).
+- Missing/failed/skipped/blocked evidence: CIRCLE and POLYGON resize,
+  keyboard shortcuts, Shift multi-selection, tree access to a lower
+  overlapping shape, desktop 1280x800 resize screenshot — NOT IMPLEMENTED
+  (later WO-02 slices). No backend or CI changes in this slice.
+- Approved deviations and risks: none. No new npm dependencies (the Konva
+  `Transformer` ships with the already-pinned konva 10.14.0 / react-konva
+  19.3.2).
+- Next: WO-02 slices — circle/polygon resize (if in scope), final visual
+  evidence (desktop 1280x800 screenshot).
+- Explicitly not next: grouping/visibility (WO-03), persistence (WO-04),
+  deployment (WO-05/06).
