@@ -115,6 +115,54 @@ After human approval and preflight, issue `work-orders/01-foundation.md` against
 - Explicitly not next: grouping/visibility (WO-03), persistence (WO-04),
   deployment (WO-05/06).
 
+## WO-02 update — slice B1 Rectangle draw tool (executor, 2026-12-14)
+
+- Verified base SHA/date: `476f5a9` (WO-02 A2, 2026-12-14) on
+  `feature/02-canvas-editor`; tree clean before this slice.
+- PR: same shared WO-02 draft PR #3 (`feature/02-canvas-editor` -> `main`),
+  draft, not merged. CI runs on push; status recorded in the PR run logs.
+- Acceptance IDs implemented and evidenced: canvas portion of P0-02/03 for
+  rectangles only. Scope evidence: (1) pure `rectangleGeometryFromDrag`
+  (`frontend/src/editor/rectangleGeometry.ts`) maps the two stage-local drag
+  points through `screenToImage` + the fit transform, clamps endpoints to the
+  image with `clampToImage`, normalizes corners (either drag direction), and
+  reports sub-1-image-pixel drags as invalid — 6 focused Vitest cases
+  (`frontend/tests/editor/rectangleGeometry.test.ts`) with one explicit
+  transform and hand-computed expected geometry per case; (2)
+  `FixtureCanvas.tsx` restructured to one fitted Konva `Group`
+  (x/y = fit offset, scale = fit scale) containing the background image plus
+  committed Rects at native image coordinates (Konva does not scale a node's
+  own x/y by its own scale); one Rectangle toolbar button; transient draft
+  preview (React state only); one `createShape` per completed left-button
+  gesture committed through the existing `BoundedHistory` (one entry per
+  gesture); Escape cancels the draft; committed rectangles render in document
+  order with translucent fill + outline; the fixture image module stays
+  passive. (3) One Playwright Chromium test
+  (`frontend/e2e/rectangle-draw.spec.ts`) with real pointer input: reverse
+  drag (bottom-right to top-left in image space) of a 300x200 rectangle at
+  image (100,120) commits exactly one node with independently computed
+  expected geometry within 1 image pixel, valid UUID, `parentId` null,
+  `visible`, name `Rectangle`, image-bounded; the committed rectangle is
+  verified to render by sampling its center pixel against the independent
+  alpha-blend expectation over #cfd8e3 (within 5 RGB levels); an Escape
+  cancellation during a second drag and a zero-area in-image click both leave
+  the document byte-identical to the first commit. Model observation uses a
+  hidden, read-only JSON `<output data-testid="fixture-model">` in the dev
+  fixture (no window globals, DEV-gated, not in production bundles). The
+  A2 fitted-fixture smoke test still passes unchanged.
+- Missing/failed/skipped/blocked evidence: select/pan/zoom tools, circle and
+  polygon drawing, selection, shape editing, undo/redo UI, multi-shape
+  overlap render-order UI proof — NOT IMPLEMENTED (later WO-02 slices). No
+  backend or CI changes in this slice.
+- Approved deviations and risks: none. No new npm dependencies. The
+  react-hooks v7 lint rule (refs during render) shaped the history hook
+  (BoundedHistory instance in `useState`; present document mirrored in React
+  state).
+- Next: WO-02 slices — Select tool + topmost hit/drag, Circle and Polygon
+  tools, zoom/pan/fit, selection highlight, undo/redo UI.
+- Explicitly not next: grouping/visibility (WO-03), persistence (WO-04),
+  deployment (WO-05/06).
+
 ## Update template
 
 - Verified main SHA/date:

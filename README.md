@@ -19,10 +19,10 @@ production-ready and must not be exposed publicly (loopback only).
 |---|---|
 | `frontend/src/domain/` | Pure TS v1 document types, structural + semantic validation (`validate.ts`), immutable create/move/resize/rename/delete commands (`commands.ts`), bounded past/present/future history (`history.ts`), pure image↔screen view transforms (`transforms.ts`). No renderer imports in `src/domain/` (enforced by ESLint). |
 | `frontend/src/` (shell) | Vite + React 19 + TS strict workspace shell with a Konva canvas **placeholder** clearly labeled as scaffold (not a tool). No drawing, selection, persistence or network behavior. |
-| `frontend/src/editor/` (WO-02 A1) | Dev-only fitted fixture: a synthetic, deterministic 640×480 image (`editor/fixtureImage.ts`, generated in-memory — no fetch/upload) rendered by a React-Konva stage in one background layer (`editor/FixtureCanvas.tsx`), fitted to the workspace via domain `fitToView` + `ResizeObserver`. Display-only (no tools, no input); shown only in DEV builds with `?fixture=1`; normal app render path unchanged. |
-| `frontend/e2e/` (WO-02 A2) | Playwright Chromium smoke test (`npm run test:e2e`, config `playwright.config.ts`) against the real DEV `?fixture=1` route: verifies the fitted stage fills the fixture wrapper, samples one opaque image pixel and one transparent letterbox pixel with independent expected coordinates before and after a viewport resize, and asserts the refit changes stage dimensions. |
+| `frontend/src/editor/` (WO-02 A1/B1) | Dev-only fitted fixture: a synthetic, deterministic 640×480 image (`editor/fixtureImage.ts`, generated in-memory — no fetch/upload) rendered by a React-Konva stage — background image plus committed shapes inside one fitted `Group` (`x/y` = fit offset, `scale` = fit scale) — via domain `fitToView` + `ResizeObserver` (`editor/FixtureCanvas.tsx`). One tool so far: a Rectangle draw tool (left-button drag, either direction, endpoints clamped to the image, normalized corners; one `createShape` through `BoundedHistory` per completed gesture; Escape cancels; transient preview only). Committed rectangles render in document order with translucent fill + outline. Shown only in DEV builds with `?fixture=1`; normal app render path unchanged. |
+| `frontend/e2e/` (WO-02 A2/B1) | Playwright Chromium tests (`npm run test:e2e`, config `playwright.config.ts`) against the real DEV `?fixture=1` route: (A2) the fitted stage fills the fixture wrapper and samples one opaque image pixel and one transparent letterbox pixel with independent expected coordinates before and after a viewport resize; (B1) a real pointer reverse drag commits exactly one rectangle whose geometry matches independently computed image coordinates within 1 image px (name/id/bounds checked via the hidden read-only fixture model output), and Escape plus a zero-area in-image click leave the document untouched. |
 | `backend/` | FastAPI scaffold with a provisional `GET /healthz` that returns **503 not_ready** (persistence is WO-04; it does not claim readiness). No storage code, no image/document endpoints. |
-| `frontend/tests/`, `backend/tests/` | 115 Vitest domain tests (fixture + invalid variants, immutability, ≥50-step history, no-op/redo behavior, transforms) and 3 real backend scaffold tests (ASGI test client). The domain *fixture* tests validate the JSON document fixture and domain invariants; they do **not** test the generated canvas image (`src/editor/fixtureImage.ts`) — that is covered by the WO-02 A2 Playwright Chromium smoke test. |
+| `frontend/tests/`, `backend/tests/` | 121 Vitest tests (115 domain: fixture + invalid variants, immutability, ≥50-step history, no-op/redo behavior, transforms; 6 rectangle drag→geometry mapping cases) and 3 real backend scaffold tests (ASGI test client). The domain *fixture* tests validate the JSON document fixture and domain invariants; they do **not** test the generated canvas image (`src/editor/fixtureImage.ts`) — that is covered by the WO-02 A2 Playwright Chromium smoke test. |
 | CI | `.github/workflows/ci.yml`: clean `npm ci` + lint + typecheck + test + build (Node 22.24.0) and locked pip install + `ruff` + `pytest` (Python 3.12). SHA-pinned actions, `contents: read` only. |
 | Locks | `frontend/package-lock.json` (npm, exact resolved versions) and `backend/requirements.lock.txt` (full transitive freeze) + pinned direct `requirements*.txt`. |
 
@@ -71,10 +71,10 @@ backend/
 npm ci            # clean install from package-lock.json
 npm run lint      # ESLint (flat config, typescript-eslint + react-hooks)
 npm run typecheck # tsc --noEmit (strict)
-npm run test      # vitest run (115 tests, node environment)
+npm run test      # vitest run (121 tests, node environment)
 npm run build     # tsc --noEmit && vite build -> dist/
 npm run dev       # dev server, bound to 127.0.0.1 only
-npm run test:e2e  # Playwright Chromium smoke test (WO-02 A2)
+npm run test:e2e  # Playwright Chromium tests (WO-02 A2 smoke + B1 rectangle tool)
 
 # Fixture launch (dev + ?fixture=1 only; production builds are unchanged):
 npm run dev       # then open http://127.0.0.1:5173/?fixture=1
@@ -101,7 +101,7 @@ Run pytest from `backend/` (documented command: `python -m pytest`, which puts
 
 ### Not implemented yet (do not claim as available)
 
-- Interactive canvas editor (draw/select/pan/zoom tools) — later WO-02 slices
+- Select/pan/zoom tools, circle and polygon drawing, selection, shape editing, undo/redo UI — later WO-02 slices (the dev fixture Rectangle tool is WO-02 B1)
 - Compose/Nginx deployment, outages, volume survival — WO-05
 - Image upload, document persistence, real `/healthz` readiness — WO-04
 
