@@ -575,3 +575,36 @@ After human approval and preflight, issue `work-orders/01-foundation.md` against
   evidence (desktop 1280x800 screenshot).
 - Explicitly not next: grouping/visibility (WO-03), persistence (WO-04),
   deployment (WO-05/06).
+
+
+## WO-02 final evidence — slice J (executor, 2026-12-14)
+
+- PR #3 (draft, branch `feature/02-canvas-editor` -> `main`) final SHA:
+  see the J commit (this evidence run). CI on push: frontend job
+  (lint/typecheck/test/build + locked Playwright Chromium e2e) and backend
+  job (ruff + pytest) — the previous verified run 49378373610 was green
+  including all eleven Chromium tests; the new SHA's CI is recorded on the
+  PR (checked at review, not awaited in the report).
+- WO-02 canvas scope is complete for the work order: Select (topmost hit,
+  background clear), Rectangle/Circle/Polygon drawing, move, rectangle and
+  circle resize (one Konva Transformer), Pan (tool + held Space), wheel
+  zoom + Fit, Undo/Redo. Final slice J is text/docs/visual only: App.tsx
+  fixture copy updated (dev-only gate kept), README scope + browser run
+  instructions updated and outdated counts/step lists removed, PR title/
+  body updated for the whole editor (draft kept). No code feature, CI,
+  lock or dependency change in this slice.
+- Browser evidence: a real Playwright Chromium screenshot at desktop
+  1280×800 of the dev fixture (`npm run dev` + `?fixture=1`) with an
+  overlapping rectangle, circle and polygon drawn by actual pointer
+  gestures and one selected shape. Captured with a one-off local
+  Playwright script (no new committed spec) and saved OUTSIDE git at
+  `/home/ubuntu/supervision/wo02-editor-1280x800.png`. Generated
+  screenshots and `test-results/` are not committed.
+- Verification counts are reported per run in the PR report / CI logs, not
+  pinned in the README (frontend Vitest, backend pytest, Playwright
+  Chromium e2e). Production startup still serves the WO-01 scaffold (no
+  production demo auto-load); backend `/healthz` stays 503 not_ready and
+  persistence is WO-04 — unchanged.
+- Next: human review/merge of the WO-02 draft PR, then WO-03. Not this
+  work order: polygon resize, keyboard shortcuts, grouping/visibility,
+  persistence, deployment.
