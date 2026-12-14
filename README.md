@@ -20,8 +20,9 @@ production-ready and must not be exposed publicly (loopback only).
 | `frontend/src/domain/` | Pure TS v1 document types, structural + semantic validation (`validate.ts`), immutable create/move/resize/rename/delete commands (`commands.ts`), bounded past/present/future history (`history.ts`), pure image↔screen view transforms (`transforms.ts`). No renderer imports in `src/domain/` (enforced by ESLint). |
 | `frontend/src/` (shell) | Vite + React 19 + TS strict workspace shell with a Konva canvas **placeholder** clearly labeled as scaffold (not a tool). No drawing, selection, persistence or network behavior. |
 | `frontend/src/editor/` (WO-02 A1) | Dev-only fitted fixture: a synthetic, deterministic 640×480 image (`editor/fixtureImage.ts`, generated in-memory — no fetch/upload) rendered by a React-Konva stage in one background layer (`editor/FixtureCanvas.tsx`), fitted to the workspace via domain `fitToView` + `ResizeObserver`. Display-only (no tools, no input); shown only in DEV builds with `?fixture=1`; normal app render path unchanged. |
+| `frontend/e2e/` (WO-02 A2) | Playwright Chromium smoke test (`npm run test:e2e`, config `playwright.config.ts`) against the real DEV `?fixture=1` route: verifies the fitted stage fills the fixture wrapper, samples one opaque image pixel and one transparent letterbox pixel with independent expected coordinates before and after a viewport resize, and asserts the refit changes stage dimensions. |
 | `backend/` | FastAPI scaffold with a provisional `GET /healthz` that returns **503 not_ready** (persistence is WO-04; it does not claim readiness). No storage code, no image/document endpoints. |
-| `frontend/tests/`, `backend/tests/` | 107 Vitest domain tests (fixture + invalid variants, immutability, ≥50-step history, no-op/redo behavior, transforms) and 3 real backend scaffold tests (ASGI test client). |
+| `frontend/tests/`, `backend/tests/` | 115 Vitest domain tests (fixture + invalid variants, immutability, ≥50-step history, no-op/redo behavior, transforms) and 3 real backend scaffold tests (ASGI test client). The domain *fixture* tests validate the JSON document fixture and domain invariants; they do **not** test the generated canvas image (`src/editor/fixtureImage.ts`) — that is covered by the WO-02 A2 Playwright Chromium smoke test. |
 | CI | `.github/workflows/ci.yml`: clean `npm ci` + lint + typecheck + test + build (Node 22.24.0) and locked pip install + `ruff` + `pytest` (Python 3.12). SHA-pinned actions, `contents: read` only. |
 | Locks | `frontend/package-lock.json` (npm, exact resolved versions) and `backend/requirements.lock.txt` (full transitive freeze) + pinned direct `requirements*.txt`. |
 
@@ -52,7 +53,8 @@ backend/
   typescript 5.9.3 (5.x line: the pinned typescript-eslint 8.75.0 supports
   `<6.1.0`), vitest 5.1.2, eslint 10.17.0, @eslint/js 10.0.1,
   typescript-eslint 8.75.0, eslint-plugin-react-hooks 7.1.1,
-  @types/react 19.3.3, @types/react-dom 19.3.0, @types/node 22.20.8, globals 17.15.0
+  @types/react 19.3.3, @types/react-dom 19.3.0, @types/node 22.20.8, globals 17.15.0,
+  @playwright/test 1.66.0 (exactly pinned; its transitive `playwright` browser engine is not a direct dep).
 - Backend (pinned in `backend/requirements.txt` / `requirements-dev.txt`):
   fastapi 0.168.0, pydantic 2.14.4, pillow 13.0.0, uvicorn 0.56.0,
   httpx 0.29.0, pytest 9.2.0, ruff 0.17.7
@@ -69,9 +71,20 @@ backend/
 npm ci            # clean install from package-lock.json
 npm run lint      # ESLint (flat config, typescript-eslint + react-hooks)
 npm run typecheck # tsc --noEmit (strict)
-npm run test      # vitest run (107 tests, node environment)
+npm run test      # vitest run (115 tests, node environment)
 npm run build     # tsc --noEmit && vite build -> dist/
 npm run dev       # dev server, bound to 127.0.0.1 only
+npm run test:e2e  # Playwright Chromium smoke test (WO-02 A2)
+
+# Fixture launch (dev + ?fixture=1 only; production builds are unchanged):
+npm run dev       # then open http://127.0.0.1:5173/?fixture=1
+
+# Playwright browser install (run once in the execution VM):
+npx playwright install chromium            # browser binary
+npx playwright install-deps chromium       # system libs (requires sudo/root)
+# If sudo is unavailable, install the three missing libs (libnspr4, libnss3,
+# libasound2t64) into a user dir and export LD_LIBRARY_PATH to its
+# usr/lib/x86_64-linux-gnu for the Chromium run (VM-specific, not in repo config).
 ```
 
 ### Backend (`backend/`)
@@ -89,7 +102,6 @@ Run pytest from `backend/` (documented command: `python -m pytest`, which puts
 ### Not implemented yet (do not claim as available)
 
 - Interactive canvas editor (draw/select/pan/zoom tools) — later WO-02 slices
-- Browser E2E (`npm run test:e2e`, Playwright) — later WO-02 slice
 - Compose/Nginx deployment, outages, volume survival — WO-05
 - Image upload, document persistence, real `/healthz` readiness — WO-04
 

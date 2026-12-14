@@ -71,6 +71,50 @@ After human approval and preflight, issue `work-orders/01-foundation.md` against
   deterministic fixture launch; then open the shared WO-02 draft PR.
 - Explicitly not next: tools/gestures (select/draw/pan/zoom), WO-03/04/05.
 
+
+## WO-02 update — slice A2 Playwright Chromium smoke test (executor, 2026-12-14)
+
+- Verified base SHA/date: `c66ea0e` (WO-02 A1) on `feature/02-canvas-editor`;
+  tree clean before this slice.
+- Merged PRs / open PRs / CI links: PR #2 (WO-01) merged. This slice commits to
+  `feature/02-canvas-editor` and opens the first shared WO-02 PR (draft, not
+  merged). CI runs on push; final status recorded in the PR run logs.
+- Acceptance IDs implemented and evidenced: none of P0-01..P0-13 yet (this is
+  browser verification of the A1 fixture entry point, not the interactive
+  editor). Scope evidence: `@playwright/test` 1.66.0 pinned exactly in
+  `frontend/package.json` (its transitive `playwright`/`playwright-core` are
+  not direct deps); `playwright.config.ts` (Chromium-only, own `e2e/` testDir,
+  separate from Vitest's `tests/**` glob); `npm run test:e2e` = `playwright test`.
+  One test (`e2e/fixture-smoke.spec.ts`) loads the real DEV `?fixture=1` route
+  against the live Vite dev server, asserts the Stage fills the fixture
+  wrapper's clientWidth/clientHeight, samples one opaque image pixel and one
+  transparent letterbox pixel with independent expected coordinates
+  (recomputed from the measured size + known palette, not read from app state),
+  before and after a viewport resize, and asserts the refit changes stage
+  dimensions (width decreases, height increases). `expect.poll` covers both the
+  initial image decode and the post-resize refit.
+- Missing/failed/skipped/blocked evidence: interactive tools (draw/select/
+  pan/zoom), pointer gestures, model round-trip — NOT IMPLEMENTED (later
+  WO-02 slices). No CI change in this slice (per work order).
+- Documentation accuracy (corrected): the domain *fixture* tests
+  (`frontend/tests/domain/fixture.test.ts`) validate the JSON document fixture
+  and domain invariants; they do **not** test the generated canvas image
+  (`src/editor/fixtureImage.ts`) — that image is exercised only by this A2
+  Chromium smoke test. Current Vitest unit count is **115** (5 files); the
+  earlier README "107" was stale and is now corrected.
+- Approved deviations and risks: VM has no sudo for `npx playwright
+  install-deps`; the three missing Chromium system libs (libnspr4, libnss3,
+  libasound2t64) were installed into `~/.local/share/annotator-playwright`
+  (apt-get download + dpkg-deb -x) and Chromium runs with
+  `LD_LIBRARY_PATH` set to its `usr/lib/x86_64-linux-gnu`. This is VM-specific
+  environment, kept OUT of repo config. No repository file references those
+  VM-specific paths.
+- Next: WO-02 slice B — interactive tools (select/rectangle/circle/polygon/
+  pan/fit/undo/redo) + pointer-based Playwright tests; keep the shared draft PR
+  open and update it.
+- Explicitly not next: grouping/visibility (WO-03), persistence (WO-04),
+  deployment (WO-05/06).
+
 ## Update template
 
 - Verified main SHA/date:
